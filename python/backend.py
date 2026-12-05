@@ -4,7 +4,18 @@ import io
 import json
 import sys
 import numpy as np
-from netCDF4 import Dataset
+from netCDF4 import Dataset as NetCDFDataset
+from csv_source import CSVDataset
+from table_source import ExcelDataset, table_page, save_table, derived_table
+SOURCE_SHEET = None
+SOURCE_EDITS = []
+SOURCE_COMMANDS = []
+
+
+def Dataset(path):
+    if (SOURCE_EDITS or SOURCE_COMMANDS) and str(path).lower().endswith(('.csv','.xlsx')):return derived_table(path,SOURCE_SHEET,SOURCE_EDITS,SOURCE_COMMANDS)
+    if str(path).lower().endswith(".xlsx"):return ExcelDataset(path,SOURCE_SHEET)
+    return CSVDataset(path) if str(path).lower().endswith(".csv") else NetCDFDataset(path)
 
 MAX_COORD = 100
 MAX_GRID = 256
@@ -27,11 +38,20 @@ def inspect(path):
             lines.append(f'    {name} = {len(dim)}' + (' // UNLIMITED' if dim.isunlimited() else '') + ' ;')
         lines.append('variables:')
         variables = []
+        metadata_variables = []
         for name, var in ds.variables.items():
             lines.append(f'    {var.dtype} {name}({", ".join(var.dimensions)}) ;')
             for attr in var.ncattrs():
                 value = str(scalar(var.getncattr(attr)))
                 lines.append(f'        {name}:{attr} = {value[:2000]} ;')
+            metadata_variables.append({'name': name, 'dtype': str(var.dtype), 'dimensions': list(var.dimensions),
+                'shape': list(var.shape), 'units': str(getattr(var, 'units', '')),
+                'description': str(getattr(var, 'long_name', getattr(var, 'standard_name', ''))),
+                'attributes': [{'name': attr, 'value': str(scalar(var.getncattr(attr)))[:2000],
+                                'truncated': len(str(scalar(var.getncattr(attr)))) > 2000} for attr in var.ncattrs()],
+                'preview': np.ma.asarray(var[:100]).tolist() if ds.data_model in ('CSV','XLSX') else None,
+                'numeric': bool(np.issubdtype(var.dtype,np.number)),
+                'plottable': bool(var.ndim >= 1 and np.issubdtype(var.dtype, np.number) and all(var.shape))})
             if var.ndim >= 1 and np.issubdtype(var.dtype, np.number) and all(var.shape):
                 variables.append({'name': name, 'dimensions': list(var.dimensions), 'shape': list(var.shape), 'units': str(getattr(var,'units','')), 'standardName': str(getattr(var,'standard_name',''))})
         lines.append('// global attributes:')
@@ -49,7 +69,17 @@ def inspect(path):
                 coordinates[name] = {'values': np.ma.asarray(coord[:MAX_COORD]).tolist(),
                                      'units': str(getattr(coord, 'units', '')),
                                      'positive': str(getattr(coord, 'positive', ''))}
-        return {'dump': '\n'.join(lines), 'variables': variables, 'groups': list(ds.groups), 'coordinates': coordinates}
+        for variable in metadata_variables:
+            if variable['preview'] is not None:
+                variable['preview']=[str(v) if isinstance(v,int) and abs(v)>9007199254740991 else v for v in variable['preview']]
+        for coord in coordinates.values():
+            coord['values'] = [None if v is None or not np.isfinite(v) else str(v) if isinstance(v,int) and abs(v)>9007199254740991 else v for v in coord['values']]
+        return {'dump': '\n'.join(lines), 'variables': variables, 'groups': list(ds.groups), 'coordinates': coordinates, 'extractVariables': [v for v in metadata_variables if v['shape'] and all(v['shape'])],
+                'metadata': {'filename': path.rsplit('/',1)[-1], 'format': ds.data_model, 'sheets': getattr(ds,'sheets',[]), 'sheet': getattr(ds,'sheet',None),
+                    'dimensions': [{'name': name, 'size': len(dim), 'unlimited': dim.isunlimited()} for name,dim in ds.dimensions.items()],
+                    'variables': metadata_variables,
+                    'attributes': [{'name': attr, 'value': str(scalar(ds.getncattr(attr)))[:2000],
+                                    'truncated': len(str(scalar(ds.getncattr(attr))))>2000} for attr in ds.ncattrs()]}}
 
 
 COLORMAPS = ['viridis', 'plasma', 'inferno', 'cividis', 'turbo', 'coolwarm', 'RdBu_r', 'gray']
@@ -62,7 +92,7 @@ def sample_statistics(samples, axes):
     if not axes:
         count = (~np.ma.getmaskarray(samples)).astype(int)
         mean = samples
-        spread = np.ma.masked_all(samples.shape)
+        spread = np.ma.array(np.zeros(samples.shape),mask=np.ones(samples.shape,dtype=bool))
     else:
         count = samples.count(axis=axes)
         mean = samples.mean(axis=axes)
@@ -82,6 +112,13 @@ def aggregate(data, coords, coord_var, options, displayed_ndim):
     tick_labels = None
     if grouping == 'none':
         mean, stats = sample_statistics(data, tuple(range(displayed_ndim, data.ndim)))
+        if coord_var is not None and 'since' in str(getattr(coord_var,'units','')):
+            from netCDF4 import num2date
+            try:
+                dates=num2date(x,coord_var.units,calendar=getattr(coord_var,'calendar','standard'))
+                tick_labels=[d.strftime('%Y-%m-%d') for d in dates]
+                if len(set(tick_labels))<len(tick_labels):tick_labels=[d.strftime('%Y-%m-%d %H:%M') for d in dates]
+            except (ValueError,TypeError,OverflowError):pass
         return mean, stats, coords, tick_labels
     if grouping == 'width':
         width = float(options.get('binWidth', 1))
@@ -170,7 +207,7 @@ def geographic_plot(path, name, indices, options):
         high=float(options.get('vmax') if options.get('vmax') is not None else data[valid].max())
         if low==high and options.get('vmin') is None and options.get('vmax') is None: low,high=low-0.5,high+0.5
         if not np.isfinite([low,high]).all() or low>=high: raise ValueError('表示範囲が不正です。')
-        interval=options.get('interval')
+        interval=None if options.get('render')=='pcolormesh' and not options.get('contourLines') else options.get('interval')
         if interval is None: levels=np.linspace(low,high,17)
         else:
             interval=float(interval)
@@ -178,18 +215,21 @@ def geographic_plot(path, name, indices, options):
             levels=np.append(np.arange(low,high,interval),high)
         cmap=options.get('cmap','viridis')
         if cmap not in COLORMAPS: raise ValueError('配色が不正です。')
+        if options.get('render','contour') not in ('contour','pcolormesh'): raise ValueError('描画方法が不正です。')
         if options.get('polar'): raise ValueError('緯度経度の水平図と極座標は同時に選択できません。')
         fig,ax=plt.subplots(figsize=(8,5),constrained_layout=True)
         geometry='curvilinear/grid'
         try:
             if data.ndim==2 and min(data.shape)>=2 and coord_valid.all():
-                contour=ax.contourf(lon,lat,data,levels=levels,cmap=cmap,extend='both')
+                contour=ax.pcolormesh(lon,lat,data,shading='auto',cmap=cmap,vmin=low,vmax=high) if options.get('render')=='pcolormesh' else ax.contourf(lon,lat,data,levels=levels,cmap=cmap,extend='both')
                 if options.get('contourLines'):ax.contour(lon,lat,data,levels=levels,colors='black',linewidths=0.4)
             else:
                 geometry='scattered'
                 xy=np.column_stack([np.asarray(lon)[valid],np.asarray(lat)[valid]])
                 xy,inverse=np.unique(xy,axis=0,return_inverse=True)
                 z=np.bincount(inverse,weights=np.asarray(data)[valid])/np.bincount(inverse)
+                if options.get('render')=='pcolormesh':
+                    raise ValueError('点列にはセル境界がないため pcolormesh を描けません。コンターまたは格子を選択してください。')
                 if len(xy)<3 or np.linalg.matrix_rank(xy-xy[0])<2:
                     geometry='points (no contour)'
                     contour=ax.scatter(xy[:,0],xy[:,1],c=z,cmap=cmap,vmin=low,vmax=high)
@@ -199,10 +239,60 @@ def geographic_plot(path, name, indices, options):
                     if options.get('contourLines'):ax.tricontour(tri,z,levels=levels,colors='black',linewidths=0.4)
             fig.colorbar(contour,ax=ax,label=getattr(var,'units',''))
             ax.set(xlabel=names['longitude'],ylabel=names['latitude'],title=name+(' (mean)' if mean_axes else ''))
-            out=io.BytesIO();fig.savefig(out,format='png',dpi=120)
+            out=io.BytesIO();write_plot(fig,ax,out,options)
             return {'image':base64.b64encode(out.getvalue()).decode(),'shape':list(data.shape),'strides':strides,'mode':'horizontal',
                     'axes':[names['latitude'],names['longitude']],'geometry':geometry,'meanAxes':[var.dimensions[a] for a in mean_axes],
                     'group':'none','levels':levels.tolist(),'indices':indices,'polar':False}
+        finally:plt.close(fig)
+
+
+def write_plot(fig, ax, out, options):
+    size=options.get('figureSize',[8,5]);dpi=options.get('dpi',120)
+    if not isinstance(size,list) or len(size)!=2 or any(type(x) not in (int,float) or not np.isfinite(x) or not 2<=x<=16 for x in size):raise ValueError('figureSize は2〜16インチの2要素配列にしてください。')
+    if type(dpi) not in (int,float) or not np.isfinite(dpi) or not 72<=dpi<=200:raise ValueError('dpi は72〜200にしてください。')
+    fig.set_size_inches(size)
+    for key,setter in [('title',ax.set_title),('xLabel',ax.set_xlabel),('yLabel',ax.set_ylabel)]:
+        if key in options:
+            if not isinstance(options[key],str) or len(options[key])>200:raise ValueError(key+' は200文字以内の文字列にしてください。')
+            setter(options[key])
+    for key,setter in [('xlim',ax.set_xlim),('ylim',ax.set_ylim)]:
+        if key in options:
+            bounds=options[key]
+            if not isinstance(bounds,list) or len(bounds)!=2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:raise ValueError(key+' は小さい順の有限数2要素にしてください。')
+            setter(bounds)
+    if 'grid' in options:ax.grid(bool(options['grid']),alpha=.25)
+    fig.savefig(out,format='png',dpi=dpi)
+
+
+def histogram_plot(path, name, options):
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    with Dataset(path) as ds:
+        var=ds.variables[name]
+        if not np.issubdtype(var.dtype,np.number): raise ValueError('ヒストグラムには数値変数を選択してください。')
+        if var.size>2000000: raise ValueError('ヒストグラムの対象は200万点以内にしてください。小さい変数・ファイルを選択してください。')
+        values=np.ma.masked_invalid(np.ma.asarray(var[:],dtype=float)).compressed()
+        if not values.size: raise ValueError('ヒストグラムに使える有効な値がありません。')
+        bins=options.get('histBins',30)
+        if type(bins) is not int or not 1<=bins<=200: raise ValueError('ビン数は1〜200の整数にしてください。')
+        low=float(options['histMin']) if options.get('histMin') is not None else float(values.min())
+        high=float(options['histMax']) if options.get('histMax') is not None else float(values.max())
+        if low==high and options.get('histMin') is None and options.get('histMax') is None: low,high=low-.5,high+.5
+        if not np.isfinite([low,high]).all() or low>=high: raise ValueError('ヒストグラムの最小値は最大値より小さい有限数にしてください。')
+        included=values[(values>=low)&(values<=high)]
+        if not included.size: raise ValueError('指定した範囲内にデータがありません。')
+        color=options.get('lineColor','#1f77b4')
+        if not matplotlib.colors.is_color_like(color): raise ValueError('色が不正です。')
+        density=bool(options.get('histDensity',False))
+        fig,ax=plt.subplots(figsize=(8,5),constrained_layout=True)
+        try:
+            counts,edges,_=ax.hist(included,bins=bins,range=(low,high),density=density,color=color,edgecolor='white',linewidth=.5)
+            ax.set(xlabel=name+(f' ({var.units})' if hasattr(var,'units') else ''),ylabel='Probability density' if density else 'Count',title=name+' distribution')
+            ax.grid(axis='y',alpha=.2)
+            out=io.BytesIO();write_plot(fig,ax,out,options)
+            return {'image':base64.b64encode(out.getvalue()).decode(),'shape':[int(included.size)],'strides':[1],'axes':[name],'mode':'histogram',
+                'histogram':{'counts':counts.tolist(),'edges':edges.tolist(),'density':density,'valid':int(values.size),'included':int(included.size)}}
         finally:plt.close(fig)
 
 
@@ -211,6 +301,8 @@ def plot(path, name, indices, options=None):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     options = options or {}
+    if options.get('mode') == 'histogram':
+        return histogram_plot(path,name,options)
     if options.get('mode', 'horizontal') == 'horizontal' and options.get('geoCoordinates'):
         if options.get('group','none') != 'none':
             raise ValueError('緯度経度の水平図では軸の区間平均を選択できません。次元平均は利用できます。')
@@ -256,17 +348,17 @@ def plot(path, name, indices, options=None):
         coords, labels = [], []
         for a, stride in zip(axes, strides):
             dim = var.dimensions[a]
-            coord = ds.variables.get(dim)
+            coord = ds.variables.get(options.get('xColumn', dim) if a == axes[-1] else dim)
             if coord is not None and coord.dimensions == (dim,) and np.issubdtype(coord.dtype, np.number):
                 values = np.ma.asarray(coord[::stride])
                 if np.ma.is_masked(values) or not np.all(np.isfinite(values)):
                     raise ValueError('座標に欠損値があります。')
                 coords.append(values)
-                labels.append(dim + (f' ({coord.units})' if hasattr(coord, 'units') else ''))
+                labels.append((options.get('xColumn',dim) if a==axes[-1] else dim) + (f' ({coord.units})' if hasattr(coord, 'units') else ''))
             else:
                 coords.append(np.arange(0, var.shape[a], stride))
                 labels.append(dim+' (index)')
-        axis_coord = ds.variables.get(var.dimensions[axes[-1]])
+        axis_coord = ds.variables.get(options.get('xColumn', var.dimensions[axes[-1]]))
         if axis_coord is not None and axis_coord.dimensions != (var.dimensions[axes[-1]],):
             axis_coord = None
         data, statistics, coords, tick_labels = aggregate(data, coords, axis_coord, options, len(axes))
@@ -296,7 +388,7 @@ def plot(path, name, indices, options=None):
                 low, high = low-0.5, high+0.5
             if not np.isfinite([low, high]).all() or low >= high:
                 raise ValueError('最小値は最大値より小さい有限数を指定してください。')
-            interval = options.get('interval')
+            interval = None if options.get('render')=='pcolormesh' and not options.get('contourLines') else options.get('interval')
             if interval is None:
                 levels = np.linspace(low, high, 17)
             else:
@@ -339,7 +431,9 @@ def plot(path, name, indices, options=None):
                     else:
                         ax.set_xticks(coords[0][shown], [tick_labels[i] for i in shown], rotation=30, ha='right')
             else:
-                contour = ax.contourf(coords[1], coords[0], data, levels=levels, cmap=cmap, extend='both')
+                if options.get('render','contour') not in ('contour','pcolormesh'):
+                    raise ValueError('描画方法が不正です。')
+                contour = ax.pcolormesh(coords[1], coords[0], data, shading='auto', cmap=cmap, vmin=low, vmax=high) if options.get('render')=='pcolormesh' else ax.contourf(coords[1], coords[0], data, levels=levels, cmap=cmap, extend='both')
                 if options.get('contourLines', False):
                     ax.contour(coords[1], coords[0], data, levels=levels, colors='black', linewidths=0.4)
                 fig.colorbar(contour, ax=ax, label=getattr(var, 'units', ''))
@@ -349,7 +443,7 @@ def plot(path, name, indices, options=None):
                     ax.invert_yaxis()
             ax.set_title(name + (' (mean)' if averaging else '') + (f' {indices}' if indices else ''))
             out = io.BytesIO()
-            fig.savefig(out, format='png', dpi=120)
+            write_plot(fig,ax,out,options)
             return {'image': base64.b64encode(out.getvalue()).decode(), 'shape': list(data.shape),
                     'strides': strides, 'mode': mode, 'levels': levels.tolist() if levels is not None else None,
                     'axes': [var.dimensions[a] for a in axes], 'indices': indices,
@@ -373,13 +467,17 @@ def extract(path, names, filters):
         dims = []
         for name in used:
             var = ds.variables[name]
-            if not np.issubdtype(var.dtype, np.number):
-                raise ValueError('数値変数のみ抽出できます。')
+            if not np.issubdtype(var.dtype, np.number) and np.dtype(var.dtype).kind not in ('U','S','O'):
+                raise ValueError('数値または文字列変数のみ抽出できます。')
             for dim in var.dimensions:
                 if dim not in dims:
                     dims.append(dim)
         def predicate(data, mask, condition):
             operation = condition.get('op', 'eq')
+            if not np.issubdtype(data.dtype,np.number):
+                if operation != 'eq' or float(condition.get('tolerance',0)) != 0:
+                    raise ValueError('文字列の条件には許容誤差0の一致を指定してください。')
+                return (data.astype(str) == str(condition['value'])) & ~mask
             low = float(condition['value'])
             tolerance = float(condition.get('tolerance', 0))
             if not np.isfinite([low, tolerance]).all() or tolerance < 0:
@@ -440,14 +538,14 @@ def extract(path, names, filters):
             data, mask = aligned(name)
             values, missing = data.ravel()[chosen], mask.ravel()[chosen]
             for i, (v, m) in enumerate(zip(values, missing)):
-                value = None if m or not np.isfinite(v) else scalar(v)
+                value = None if m or (np.issubdtype(data.dtype,np.number) and not np.isfinite(v)) else scalar(v)
                 if isinstance(value, int) and abs(value) > 9007199254740991:
                     value = str(value)
                 rows[i].append(value)
         out = io.StringIO(newline='')
         writer = csv.writer(out)
         writer.writerow([("'"+c) if c.startswith(('=', '+', '-', '@', '\t', '\r')) else c for c in columns])
-        writer.writerows(rows)
+        writer.writerows([[("'"+v) if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for v in row] for row in rows])
         return {'columns': columns, 'rows': rows, 'matched': int(len(matched)),
                 'truncated': len(matched) > 1000, 'csv': out.getvalue()}
 
@@ -479,9 +577,17 @@ def fixed_indices(ds, var, axes, indices, fixed_values):
 
 
 def main():
+    global SOURCE_SHEET, SOURCE_EDITS, SOURCE_COMMANDS
     request = json.load(sys.stdin)
+    SOURCE_SHEET = request.get('sheet')
+    SOURCE_EDITS=request.get('edits',[])
+    SOURCE_COMMANDS=request.get('commands',[])
     try:
-        if request['action'] == 'inspect':
+        if request['action'] == 'tablePage':
+            result=table_page(request['path'],SOURCE_SHEET,request.get('offset',0),request.get('edits'),request.get('commands'))
+        elif request['action'] == 'saveTable':
+            result=save_table(request['path'],request['target'],SOURCE_SHEET,request['version'],request.get('edits',[]),request.get('commands'))
+        elif request['action'] == 'inspect':
             result = inspect(request['path'])
         elif request['action'] == 'extract':
             result = extract(request['path'], request['variables'], request.get('filters', []))

@@ -208,6 +208,33 @@ class BackendTests(unittest.TestCase):
         with Dataset(p,'a') as ds:ds.variables['lat'][:]=[30]*4
         r=plot(p,'v',[0],{'mode':'horizontal','axes':[1],'geoCoordinates':{'latitude':'lat','longitude':'lon'}})
         self.assertEqual(r['geometry'],'points (no contour)')
+    def test_structured_metadata(self):
+        with Dataset(self.path,'a') as ds:
+            ds.title='Ocean test'
+            ds.variables['temperature'].long_name='Water temperature'
+            ds.createVariable('crs','i4').grid_mapping_name='latitude_longitude'
+        r=inspect(self.path)['metadata']
+        self.assertEqual(r['format'],'NETCDF4')
+        self.assertEqual(r['dimensions'][0]['size'],2)
+        temp=next(v for v in r['variables'] if v['name']=='temperature')
+        self.assertEqual(temp['description'],'Water temperature')
+        self.assertEqual(temp['units'],'K')
+        self.assertTrue(temp['plottable'])
+        self.assertFalse(next(v for v in r['variables'] if v['name']=='crs')['plottable'])
+        self.assertEqual(r['attributes'][0]['value'],'Ocean test')
+    def test_pcolormesh(self):
+        self.assertTrue(plot(self.path,'temperature',[0],{'render':'pcolormesh'})['image'])
+        self.assertTrue(plot(self.path,'temperature',[0],{'render':'pcolormesh','geoCoordinates':{'latitude':'lat','longitude':'lon'}})['image'])
+    def test_histogram(self):
+        r=plot(self.path,'temperature',[],{'mode':'histogram','histBins':12})
+        self.assertEqual(r['histogram']['valid'],359)
+        self.assertEqual(sum(r['histogram']['counts']),359)
+        self.assertEqual(len(r['histogram']['edges']),13)
+        r=plot(self.path,'lat',[],{'mode':'histogram','histBins':3,'histMin':2,'histMax':7,'histDensity':True})
+        self.assertEqual(r['histogram']['included'],6)
+        self.assertAlmostEqual(float(np.dot(r['histogram']['counts'],np.diff(r['histogram']['edges']))),1)
+        with self.assertRaises(ValueError):plot(self.path,'lat',[],{'mode':'histogram','histBins':0})
+        with self.assertRaises(ValueError):plot(self.path,'lat',[],{'mode':'histogram','histMin':99,'histMax':100})
     def test_invalid_slice(self):
         with self.assertRaises(ValueError):
             plot(self.path, 'temperature', [2])
