@@ -27,12 +27,45 @@ class BackendTests(unittest.TestCase):
     def test_metadata_and_coordinates(self):
         result = inspect(self.path)
         self.assertIn('lat = [', result['dump'])
-        self.assertEqual(result['variables'][0]['shape'], [2,12,15])
+        self.assertEqual(next(v for v in result['variables'] if v['name']=='temperature')['shape'], [2,12,15])
     def test_contour_slice(self):
         import base64
         result = plot(self.path, 'temperature', [1])
         self.assertEqual(result['shape'], [12,15])
         self.assertTrue(base64.b64decode(result['image']).startswith(b'\x89PNG\r\n\x1a\n'))
+    def test_line_arbitrary_axis(self):
+        result = plot(self.path, 'temperature', [2,3], {'mode':'line', 'axes':[0], 'lineColor':'#ff0000', 'lineWidth':2})
+        self.assertEqual(result['shape'], [2])
+        self.assertEqual(result['axes'], ['time'])
+        self.assertIsNone(result['levels'])
+    def test_one_dimensional_variable(self):
+        self.assertIn('time', [v['name'] for v in inspect(self.path)['variables']])
+        self.assertEqual(plot(self.path, 'lat', [], {'mode':'line'})['shape'], [12])
+    def test_swapped_horizontal_axes(self):
+        r = plot(self.path, 'temperature', [0], {'axes':[2,1], 'interval':50, 'vmin':0, 'vmax':200, 'cmap':'coolwarm', 'contourLines':True})
+        self.assertEqual(r['shape'], [15,12])
+        self.assertEqual(r['levels'], [0,50,100,150,200])
+    def test_invalid_plot_options(self):
+        for options in [{'interval':0}, {'interval':-1}, {'interval':0.0001}, {'vmin':5,'vmax':2}, {'cmap':'invalid'}, {'axes':[1,1]}, {'mode':'invalid'}, {'interval':float('nan')}]:
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                plot(self.path,'temperature',[0],options)
+        with self.assertRaises(ValueError):
+            plot(self.path,'temperature',[0,0],{'mode':'line','lineWidth':0})
+    def test_depth_four_dimensions(self):
+        p = str(Path(self.temp.name)/'ocean.nc')
+        with Dataset(p,'w') as ds:
+            for name, n in [('time',2),('depth',4),('lat',5),('lon',6)]:
+                ds.createDimension(name,n)
+                c=ds.createVariable(name,'f4',(name,))
+                c[:] = np.arange(n)*10
+                if name=='depth':
+                    c.units='m'
+                    c.positive='down'
+            ds.createVariable('salt','f4',('time','depth','lat','lon'))[:] = np.arange(240).reshape(2,4,5,6)
+        self.assertEqual(inspect(p)['coordinates']['depth']['values'],[0,10,20,30])
+        self.assertEqual(plot(p,'salt',[1,2],{'axes':[2,3]})['shape'],[5,6])
+        self.assertEqual(plot(p,'salt',[0,1],{'axes':[1,3]})['axes'],['depth','lon'])
+        self.assertEqual(plot(p,'salt',[0,2,3],{'mode':'line','axes':[1]})['shape'],[4])
     def test_invalid_slice(self):
         with self.assertRaises(ValueError):
             plot(self.path, 'temperature', [2])

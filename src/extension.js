@@ -34,17 +34,14 @@ function render(context, uri, panel) {
    try {
     if(m.type!=='ready' && m.type!=='plot')return;
     if(m.type==='plot' && (typeof m.variable!=='string'||!Array.isArray(m.indices)||!m.indices.every(Number.isInteger)))throw Error('不正な入力');
-    const r=await run(m.type==='ready'?{action:'inspect'}:{action:'plot',variable:m.variable,indices:m.indices});
+    const r=await run(m.type==='ready'?{action:'inspect'}:{action:'plot',variable:m.variable,indices:m.indices,options:m.options});
     if(!disposed)panel.webview.postMessage({type:m.type,...r});
    }catch(e){if(!disposed)panel.webview.postMessage({type:'error',error:e.message});}
   });
   panel.webview.html=html(nonce);
 }
-function html(n) {return `<!doctype html><html lang="ja"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'nonce-${n}'; script-src 'nonce-${n}';"><style nonce="${n}">body{font-family:var(--vscode-font-family);padding:20px}select,input,button{font:inherit;padding:6px;margin:4px}input{width:80px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:500px;overflow:auto;background:var(--vscode-textCodeBlock-background);padding:12px}img{max-width:100%;background:white}#status{white-space:pre-wrap}</style></head><body><h1>NetCDF Viewer</h1><p id="status" role="status">読み込み中…</p><h2>簡易コンター図</h2><label>変数 <select id="variable"></select></label><span id="indices"></span><button id="draw" disabled>描画</button><p>末尾2次元を表示。各軸最大256点に間引き。地図投影は行いません。</p><img id="plot" alt="コンター図" hidden><p id="sampling"></p><details open><summary>ヘッダー・座標値（ncdump -c 相当）</summary><p>ルートグループのみ。座標は各100件、属性は各2000文字まで。ncdump コマンドの出力そのものではありません。</p><pre id="dump"></pre></details><script nonce="${n}">
-const api=acquireVsCodeApi(), el=id=>document.getElementById(id);let vars=[];
-function select(){el('indices').replaceChildren();const v=vars.find(v=>v.name===el('variable').value);if(!v)return;v.dimensions.slice(0,-2).forEach((d,i)=>{const l=document.createElement('label');l.textContent=d+' ';const x=document.createElement('input');x.type='number';x.min=0;x.max=v.shape[i]-1;x.step=1;x.value=0;x.setAttribute('aria-label',d);l.append(x);el('indices').append(l);});el('plot').hidden=true;el('sampling').textContent='';}
-el('variable').onchange=select;
-el('draw').onclick=()=>{const inputs=[...el('indices').querySelectorAll('input')];if(!inputs.every(x=>x.value!==''&&x.checkValidity())){el('status').textContent='有効なインデックスを入力してください。';return;}el('draw').disabled=true;el('variable').disabled=true;el('plot').hidden=true;el('status').textContent='描画中…';api.postMessage({type:'plot',variable:el('variable').value,indices:inputs.map(x=>Number(x.value))});};
-window.addEventListener('message',({data:d})=>{if(d.type==='ready'){vars=d.variables;el('dump').textContent=d.dump;for(const v of vars){const o=document.createElement('option');o.value=v.name;o.textContent=v.name+' ['+v.shape.join(' × ')+']';el('variable').append(o);}select();el('status').textContent=(vars.length?'変数を選択して描画してください。':'描画可能な変数がありません。')+(d.groups.length?' サブグループは未対応: '+d.groups.join(', '):'');}else if(d.type==='plot'){el('plot').src='data:image/png;base64,'+d.image;el('plot').hidden=false;el('sampling').textContent='サイズ: '+d.shape.join(' × ')+' / 間引き: '+d.strides.join(', ');el('status').textContent='描画しました。';}else{el('status').textContent='エラー: '+d.error;}el('draw').disabled=!vars.length;el('variable').disabled=false;});api.postMessage({type:'ready'});
-</script></body></html>`;}
+function html(n) {
+ const fs = require('node:fs');
+ return fs.readFileSync(path.join(__dirname, 'viewer.html'), 'utf8').replaceAll('__NONCE__', n);
+}
 module.exports={activate,deactivate(){}};
