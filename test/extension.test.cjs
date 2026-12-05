@@ -30,7 +30,8 @@ const watchdog=setTimeout(()=>{console.error('Bridge test timed out');process.ex
  assert.equal(result.type,'ready');assert.equal(result.variables[0].name,'z');
  response=new Promise(resolve=>{next=resolve;});
  await listener({type:'plot',variable:'z',indices:[]});result=await response;
- assert.equal(result.type,'plot');assert.deepEqual(result.shape,[3,4]);assert.ok(result.image);
+ assert.equal(result.type,'plot');assert.deepEqual(result.shape,[3,4]);assert.ok(result.image);assert.equal(result.performance.cacheHit,false);
+ response=new Promise(resolve=>{next=resolve;});await listener({type:'plot',variable:'z',indices:[]});result=await response;assert.equal(result.performance.cacheHit,true);
  response=new Promise(resolve=>{next=resolve;});
  await listener({type:'plot',variable:'missing',indices:[]});result=await response;
  assert.equal(result.type,'error');

@@ -42,6 +42,26 @@ class TableTests(unittest.TestCase):
   output=self.path.with_name('edited.csv');save_table(str(self.path),str(output),None,page['version'],edits)
   self.assertEqual(list(csv.reader(output.read_text().splitlines()))[1][4],'280')
   self.assertEqual(self.path.read_bytes(),original)
+ def test_categorical_boxplot(self):
+  self.path.write_text('ID,value\nA,1\nB,3\nA,5\nB,7\nA,NA\n')
+  r=backend.plot(str(self.path),'value',[],{'mode':'boxplot','boxGroup':'ID'})
+  self.assertEqual(r['boxplot']['labels'],['A','B'])
+  self.assertEqual(r['boxplot']['count'],[2,2])
+  self.assertEqual(r['boxplot']['quartiles'],[[2,3,4],[4,5,6]])
+ def test_csv_two_axis_monthly_means(self):
+  r=backend.plot(str(self.path),'temperature',[],{'mode':'line','axes':[0],'xColumn':'time','group':'month','secondaryVariable':'u','secondaryColor':'#ff0000'})
+  self.assertEqual(r['secondary']['values'],[1.5,6.5])
+  self.assertEqual(r['secondary']['count'],[2,2])
+ def test_unique_rows_and_missing_values(self):
+  self.path.write_text('ID,value\nB,2\nA,1\nB,2\nA,NA\nA,NA\n')
+  r=backend.extract(str(self.path),['ID','value'],[],True)
+  self.assertEqual(r['matched'],5);self.assertEqual(r['uniqueCount'],3)
+  self.assertEqual([row[-3:] for row in r['rows']],[['B',2,2],['A',1,1],['A',None,2]])
+  self.assertIn('出現回数',r['csv'])
+  r=backend.extract(str(self.path),['ID'],[],True)
+  self.assertEqual([row[-2:] for row in r['rows']],[['B',2],['A',3]])
+  r=backend.extract(str(self.path),['ID'],[{'variable':'ID','value':'Z'}],True)
+  self.assertEqual(r['uniqueCount'],0);self.assertEqual(r['rows'],[])
  def test_stale_source_rejected(self):
   v=version(self.path);self.path.write_text(self.path.read_text()+'E,2001-03-01,32,142,281,1,2\n')
   with self.assertRaises(ValueError):save_table(str(self.path),str(self.path.with_name('new.csv')),None,v,[{'row':0,'column':0,'value':'Z'}])

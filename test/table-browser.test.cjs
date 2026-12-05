@@ -43,6 +43,14 @@ let browser;
   await page.screenshot({path:path.join(directory,path.extname(source).slice(1)+'-calculated.png'),fullPage:true});
   await page.locator('#tab-editor').click();await page.locator('#discardEdits').click();await page.waitForFunction(()=>![...document.querySelectorAll('.variable-row')].some(x=>x.dataset.variable==='speed'));
   assert.deepEqual(fs.readFileSync(source),original);
+  await page.locator('[data-variable="temperature"]').dblclick();await page.locator('#mode').selectOption('line');
+  await page.locator('#styleSettings').evaluate(e=>e.open=true);await page.locator('#graphJSON').fill('{"preset":"auto"}');await page.locator('#secondaryVariable').selectOption('u');await page.locator('#drawPreview').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.startsWith('描画しました'));
+  assert.equal(JSON.parse(await page.locator('#effectiveJSON').textContent()).secondaryVariable,'u');
+  await page.screenshot({path:path.join(directory,path.extname(source).slice(1)+'-two-axes.png'),fullPage:true});
+  await page.locator('#mode').selectOption('boxplot');await page.locator('#boxGrouping').selectOption('column:ID');await page.locator('#drawPreview').click();await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('4 箱'));
+  await page.screenshot({path:path.join(directory,path.extname(source).slice(1)+'-boxplot.png'),fullPage:true});
+  await page.locator('#tab-extract').click();await page.locator('#extractChecklist input[value="lat"]').check();await page.locator('#uniqueRows').check();await page.locator('#extractForm button[type="submit"]').click();await page.waitForFunction(()=>document.querySelector('#extractStatus').textContent.includes('ユニーク 2 件'));
+  assert.equal(await page.locator('#results tr').count(),3);
   if(source===excel){await page.locator('#sheetSelect').selectOption('Other');await page.waitForFunction(()=>document.querySelector('#detailName').textContent==='value');assert.equal(await page.locator('#sheetSelect').inputValue(),'Other');}
   assert.deepEqual(errors,[]);await page.close();
  }

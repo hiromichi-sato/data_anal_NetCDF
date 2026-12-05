@@ -85,21 +85,57 @@ def inspect(path):
 COLORMAPS = ['viridis', 'plasma', 'inferno', 'cividis', 'turbo', 'coolwarm', 'RdBu_r', 'gray']
 
 
+def finish_statistics(count, mean, variance):
+    """Calculate t critical values once per distinct sample count, not once per pixel."""
+    count=np.asarray(count)
+    mean=np.ma.array(mean,mask=count==0)
+    spread=np.ma.array(np.sqrt(np.maximum(variance,0)),mask=count<2)
+    sem=spread/np.sqrt(np.maximum(count,1))
+    critical=np.zeros(count.shape,dtype=float)
+    eligible=count>=2
+    if np.any(eligible):
+        from scipy.stats import t
+        df,inverse=np.unique(count[eligible]-1,return_inverse=True)
+        critical[eligible]=t.ppf(.975,df)[inverse]
+    return mean,{'count':count,'std':spread,'sem':sem,'ci95':sem*critical}
+
+
+def grouped_statistics(data, inverse, groups, displayed_ndim):
+    """Two-pass grouped reductions; each sample is processed a constant number of times."""
+    axis=displayed_ndim-1
+    prefix=data.shape[:axis]
+    before=int(np.prod(prefix,dtype=int)) if prefix else 1
+    after=int(np.prod(data.shape[axis+1:],dtype=int))
+    array=np.ma.asarray(data,dtype=float).reshape(before,len(inverse),after)
+    labels=np.broadcast_to(np.arange(before)[:,None,None]*groups+inverse[None,:,None],array.shape).ravel()
+    raw=np.ma.getdata(array).ravel()
+    valid=~np.ma.getmaskarray(array).ravel() & np.isfinite(raw)
+    codes,values=labels[valid],raw[valid]
+    total=before*groups
+    count=np.bincount(codes,minlength=total)
+    # Per-group reference avoids cancellation in data with a large offset.
+    first=np.full(total,len(values),dtype=np.intp)
+    np.minimum.at(first,codes,np.arange(len(values)))
+    reference=np.zeros(total)
+    populated=count>0
+    reference[populated]=values[first[populated]]
+    shifted=values-reference[codes]
+    center=np.bincount(codes,weights=shifted,minlength=total)/np.maximum(count,1)
+    residual=shifted-center[codes]
+    variance=np.bincount(codes,weights=residual*residual,minlength=total)/np.maximum(count-1,1)
+    shape=prefix+(groups,)
+    return finish_statistics(count.reshape(shape),(reference+center).reshape(shape),variance.reshape(shape))
+
+
 def sample_statistics(samples, axes):
-    """Equal-weight sample mean, SD, SEM and Student-t confidence interval."""
-    from scipy.stats import t
-    samples = np.ma.masked_invalid(samples)
+    samples=np.ma.masked_invalid(samples)
     if not axes:
-        count = (~np.ma.getmaskarray(samples)).astype(int)
-        mean = samples
-        spread = np.ma.array(np.zeros(samples.shape),mask=np.ones(samples.shape,dtype=bool))
-    else:
-        count = samples.count(axis=axes)
-        mean = samples.mean(axis=axes)
-        spread = np.ma.std(samples, axis=axes, ddof=1)
-    sem = spread / np.sqrt(np.maximum(count, 1))
-    ci = sem * t.ppf(0.975, np.maximum(count-1, 1))
-    return mean, {'count': count, 'std': spread, 'sem': sem, 'ci95': ci}
+        count=(~np.ma.getmaskarray(samples)).astype(int)
+        return finish_statistics(count,samples,np.zeros(samples.shape))
+    count=samples.count(axis=axes)
+    mean=samples.mean(axis=axes)
+    variance=np.ma.filled(samples.var(axis=axes,ddof=1),0)
+    return finish_statistics(count,mean,variance)
 
 
 def aggregate(data, coords, coord_var, options, displayed_ndim):
@@ -135,26 +171,15 @@ def aggregate(data, coords, coord_var, options, displayed_ndim):
         dates = num2date(x, coord_var.units, calendar=getattr(coord_var, 'calendar', 'standard'))
         keys = np.array([(d.year*10000+d.month*100+d.day) if grouping == 'day' else
                          (d.year*100+d.month) if grouping == 'month' else d.year for d in dates])
-    unique = np.unique(keys)
-    if len(unique) > 4096:
+    unique,first,inverse,frequency = np.unique(keys,return_index=True,return_inverse=True,return_counts=True)
+    if len(unique)>4096:
         raise ValueError('平均後の区間数は4096以下にしてください。')
-    means, stats_by_group, representatives, tick_labels = [], [], [], []
-    for key in unique:
-        selected = np.flatnonzero(keys == key)
-        block = np.take(data, selected, axis=axis)
-        mean, stats = sample_statistics(block, tuple(range(axis, data.ndim)))
-        means.append(mean)
-        stats_by_group.append(stats)
-        representatives.append(float(x[selected].mean()))
-        if grouping in ('day', 'month', 'year'):
-            d = dates[selected[0]]
-            tick_labels.append(f'{d.year:04d}' + (f'-{d.month:02d}' if grouping != 'year' else '') +
-                               (f'-{d.day:02d}' if grouping == 'day' else ''))
-    means = np.ma.stack(means, axis=axis)
-    stats = {name: np.ma.stack([s[name] for s in stats_by_group], axis=axis)
-             for name in ('count', 'std', 'sem', 'ci95')}
-    coords[axis] = np.array(representatives)
-    return means, stats, coords, tick_labels or None
+    means,stats=grouped_statistics(data,inverse,len(unique),displayed_ndim)
+    coords[axis]=np.bincount(inverse,weights=x,minlength=len(unique))/frequency
+    if grouping in ('day','month','year'):
+        tick_labels=[f'{dates[i].year:04d}'+(f'-{dates[i].month:02d}' if grouping!='year' else '')+
+                     (f'-{dates[i].day:02d}' if grouping=='day' else '') for i in first]
+    return means,stats,coords,tick_labels
 
 
 def geographic_plot(path, name, indices, options):
@@ -256,9 +281,10 @@ def validate_alpha(options):
 def write_plot(fig, ax, out, options):
     alpha=validate_alpha(options)
     # Preserve the CI band's relative opacity; leave axes, text and grid readable.
-    for artist in [*ax.lines,*ax.collections,*ax.patches]:
-        base=artist.get_alpha()
-        artist.set_alpha(alpha*(1.0 if base is None else base))
+    for target in [ax]+[a for a in fig.axes if getattr(a,'_data_explorer_secondary',False)]:
+        for artist in [*target.lines,*target.collections,*target.patches]:
+            base=artist.get_alpha()
+            artist.set_alpha(alpha*(1.0 if base is None else base))
     size=options.get('figureSize',[8,5]);dpi=options.get('dpi',120)
     if not isinstance(size,list) or len(size)!=2 or any(type(x) not in (int,float) or not np.isfinite(x) or not 2<=x<=16 for x in size):raise ValueError('figureSize は2〜16インチの2要素配列にしてください。')
     if type(dpi) not in (int,float) or not np.isfinite(dpi) or not 72<=dpi<=200:raise ValueError('dpi は72〜200にしてください。')
@@ -274,6 +300,68 @@ def write_plot(fig, ax, out, options):
             setter(bounds)
     if 'grid' in options:ax.grid(bool(options['grid']),alpha=.25)
     fig.savefig(out,format='png',dpi=dpi)
+
+
+def boxplot_plot(path,name,options):
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    with Dataset(path) as ds:
+        var=ds.variables[name]
+        if not np.issubdtype(var.dtype,np.number) or var.size>2000000:
+            raise ValueError('箱ひげ図は200万点以内の数値変数を選択してください。')
+        data=np.ma.masked_invalid(np.ma.asarray(var[:],dtype=float))
+        samples=[];labels=[]
+        dimension=options.get('boxDimension','')
+        group_name=options.get('boxGroup','')
+        if dimension and group_name:raise ValueError('箱の次元とグループ列はどちらか一方を指定してください。')
+        if dimension:
+            if dimension not in var.dimensions:raise ValueError('箱のグループ次元がありません。')
+            axis=var.dimensions.index(dimension)
+            if var.shape[axis]>50:raise ValueError('箱のグループ数は50以内にしてください。')
+            blocks=np.moveaxis(data,axis,0).reshape(var.shape[axis],-1)
+            coord=ds.variables.get(dimension)
+            coordinates=coord[:] if coord is not None and coord.dimensions==(dimension,) else np.arange(len(blocks))
+            for i,block in enumerate(blocks):
+                values=block.compressed()
+                if values.size:samples.append(values);labels.append(str(coordinates[i]))
+        elif group_name:
+            group=ds.variables[group_name]
+            if var.ndim!=1 or group.dimensions!=var.dimensions:raise ValueError('グループ列は対象と同じ1次元の列を選択してください。')
+            groups=np.ma.asarray(group[:]);valid=~np.ma.getmaskarray(groups)&~np.ma.getmaskarray(data)
+            if np.issubdtype(groups.dtype,np.number):valid&=np.isfinite(np.ma.getdata(groups))
+            keys=np.ma.getdata(groups)[valid]
+            unique,inverse=np.unique(keys,return_inverse=True)
+            if len(unique)>50:raise ValueError('箱のグループ数は50以内にしてください。')
+            order=np.argsort(inverse,kind='stable')
+            boundaries=np.cumsum(np.bincount(inverse))[:-1]
+            samples=np.split(np.ma.getdata(data)[valid][order],boundaries)
+            labels=[str(key) for key in unique]
+        else:
+            values=data.compressed()
+            if values.size:samples=[values];labels=[name]
+        if not samples:raise ValueError('箱ひげ図に使える有効な値がありません。')
+        whis=options.get('boxWhis',1.5)
+        if type(whis) not in (int,float) or not np.isfinite(whis) or not 0<whis<=10:raise ValueError('ひげの IQR 倍率は0より大きく10以下にしてください。')
+        orientation=options.get('boxOrientation','vertical')
+        if orientation not in ('vertical','horizontal'):raise ValueError('箱ひげ図の向きが不正です。')
+        color=options.get('lineColor','#1f77b4')
+        if not matplotlib.colors.is_color_like(color):raise ValueError('色が不正です。')
+        fig,ax=plt.subplots(figsize=(8,5),constrained_layout=True)
+        try:
+            import inspect
+            direction={'orientation':orientation} if 'orientation' in inspect.signature(ax.boxplot).parameters else {'vert':orientation=='vertical'}
+            ax.boxplot(samples,tick_labels=labels,**direction,whis=whis,showfliers=bool(options.get('boxShowFliers',True)),patch_artist=True,
+                       boxprops={'facecolor':color},medianprops={'color':'black','linewidth':1.5})
+            value_label=name+(f' ({var.units})' if hasattr(var,'units') else '')
+            ax.set(title=name+' distribution',xlabel=(dimension or group_name) if orientation=='vertical' else value_label,
+                   ylabel=value_label if orientation=='vertical' else (dimension or group_name))
+            if orientation=='vertical':ax.tick_params(axis='x',labelrotation=30 if len(labels)>5 else 0)
+            out=io.BytesIO();write_plot(fig,ax,out,options)
+            quartiles=[np.percentile(values,[25,50,75]).tolist() for values in samples]
+            return {'image':base64.b64encode(out.getvalue()).decode(),'shape':[sum(len(s) for s in samples)],'strides':[1],
+                'axes':[name],'mode':'boxplot','boxplot':{'labels':labels,'count':[len(s) for s in samples],'quartiles':quartiles,'whis':whis}}
+        finally:plt.close(fig)
 
 
 def histogram_plot(path, name, options):
@@ -314,6 +402,10 @@ def plot(path, name, indices, options=None):
     import matplotlib.pyplot as plt
     options = options or {}
     validate_alpha(options)
+    if options.get('secondaryVariable') and (options.get('mode','horizontal')!='line' or options.get('polar')):
+        raise ValueError('左右2軸は通常の折れ線グラフで選択してください。')
+    if options.get('mode') == 'boxplot':
+        return boxplot_plot(path,name,options)
     if options.get('mode') == 'histogram':
         return histogram_plot(path,name,options)
     if options.get('mode', 'horizontal') == 'horizontal' and options.get('geoCoordinates'):
@@ -374,6 +466,21 @@ def plot(path, name, indices, options=None):
         axis_coord = ds.variables.get(options.get('xColumn', var.dimensions[axes[-1]]))
         if axis_coord is not None and axis_coord.dimensions != (var.dimensions[axes[-1]],):
             axis_coord = None
+        secondary=None
+        if options.get('secondaryVariable'):
+            second_name=options['secondaryVariable']
+            second_var=ds.variables[second_name]
+            axis_dims=[var.dimensions[a] for a in axes]
+            if not np.issubdtype(second_var.dtype,np.number) or not set(second_var.dimensions).issubset(var.dimensions) or not set(axis_dims).issubset(second_var.dimensions):
+                raise ValueError('右軸の変数は左軸と横軸の次元を共有し、追加の次元を持たない数値変数を選択してください。')
+            second_selection=tuple(selection[var.dimensions.index(d)] for d in second_var.dimensions)
+            second_data=np.ma.masked_invalid(np.ma.asarray(second_var[second_selection],dtype=float))
+            second_remaining=[d for d in second_var.dimensions if isinstance(selection[var.dimensions.index(d)],slice)]
+            second_order=axis_dims+[var.dimensions[a] for a in mean_axes if var.dimensions[a] in second_remaining]
+            second_data=second_data.transpose([second_remaining.index(d) for d in second_order])
+            second_data,second_stats,_,_=aggregate(second_data,[c.copy() for c in coords],axis_coord,options,len(axes))
+            if not second_data.count():raise ValueError('右軸の変数に有効な値がありません。')
+            secondary={'name':second_name,'data':second_data,'stats':second_stats,'units':str(getattr(second_var,'units',''))}
         data, statistics, coords, tick_labels = aggregate(data, coords, axis_coord, options, len(axes))
         if mode == 'horizontal' and min(data.shape) < 2:
             raise ValueError('コンター図には平均後の各軸に2点以上必要です。')
@@ -454,7 +561,25 @@ def plot(path, name, indices, options=None):
                 ycoord = ds.variables.get(var.dimensions[axes[0]])
                 if ycoord is not None and getattr(ycoord, 'positive', '').lower() == 'down':
                     ax.invert_yaxis()
-            ax.set_title(name + (' (mean)' if averaging else '') + (f' {indices}' if indices else ''))
+            if secondary is not None:
+                right=ax.twinx();right._data_explorer_secondary=True
+                second_color=options.get('secondaryColor','#d95f02')
+                if not matplotlib.colors.is_color_like(second_color):raise ValueError('右軸の色が不正です。')
+                right.plot(coords[0],secondary['data'],color=second_color,linewidth=width,label=secondary['name'],marker='.' if secondary['data'].size==1 else None)
+                if options.get('showCI'):
+                    right.fill_between(coords[0],secondary['data']-secondary['stats']['ci95'],secondary['data']+secondary['stats']['ci95'],color=second_color,alpha=.2)
+                if error_kind!='none':right.errorbar(coords[0],secondary['data'],yerr=secondary['stats'][error_kind],fmt='none',ecolor=second_color,capsize=3)
+                right_label=options.get('secondaryLabel',secondary['name']+(f" ({secondary['units']})" if secondary['units'] else ''))
+                if not isinstance(right_label,str) or len(right_label)>200:raise ValueError('右軸のラベルは200文字以内にしてください。')
+                right.set_ylabel(right_label,color=second_color);right.tick_params(axis='y',colors=second_color)
+                ax.yaxis.label.set_color(color);ax.tick_params(axis='y',colors=color)
+                if 'secondaryYlim' in options:
+                    bounds=options['secondaryYlim']
+                    if not isinstance(bounds,list) or len(bounds)!=2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:raise ValueError('secondaryYlim は小さい順の有限数2要素にしてください。')
+                    right.set_ylim(bounds)
+                ax.lines[0].set_label(name)
+                ax.legend([ax.lines[0],right.lines[0]],[name,secondary['name']],loc='best')
+            ax.set_title((name+' / '+secondary['name'] if secondary else name) + (' (mean)' if averaging else '') + (f' {indices}' if indices else ''))
             out = io.BytesIO()
             write_plot(fig,ax,out,options)
             return {'image': base64.b64encode(out.getvalue()).decode(), 'shape': list(data.shape),
@@ -463,14 +588,16 @@ def plot(path, name, indices, options=None):
                     'meanAxes': [var.dimensions[a] for a in mean_axes], 'group': options.get('group', 'none'),
                     'polar': polar, 'values': data.tolist() if data.size <= 4096 else None,
                     'statistics': {k: np.ma.asarray(v).tolist() for k,v in statistics.items()} if data.size <= 4096 else None,
+                    'secondary': None if secondary is None else {'variable':secondary['name'],'units':secondary['units'],'values':secondary['data'].tolist() if secondary['data'].size<=4096 else None,'count':np.asarray(secondary['stats']['count']).tolist() if secondary['data'].size<=4096 else None},
                     'tickLabels': tick_labels, 'sampleCountRange': [int(np.min(statistics['count'])),int(np.max(statistics['count']))]}
         finally:
             plt.close(fig)
 
 
-def extract(path, names, filters):
+def extract(path, names, filters, unique=False):
     """Align numeric variables by dimension name, then apply AND conditions."""
     import csv
+    if type(unique) is not bool:raise ValueError('unique は true / false にしてください。')
     if not isinstance(names, list) or not 1 <= len(names) <= 20 or len(set(names)) != len(names):
         raise ValueError('抽出する変数を1〜20個選択してください。')
     if not isinstance(filters, list) or len(filters) > 10:
@@ -530,7 +657,7 @@ def extract(path, names, filters):
         def aligned(name):
             var = ds.variables[name]
             if size == 0:
-                return np.empty(shape), np.ones(shape, dtype=bool)
+                return np.empty(shape,dtype=var.dtype), np.ones(shape, dtype=bool)
             data = np.ma.asarray(var[tuple(selections[d] for d in var.dimensions)] if var.ndim else var[...])
             order = sorted(range(var.ndim), key=lambda i: dims.index(var.dimensions[i]))
             data = data.transpose(order)
@@ -543,7 +670,26 @@ def extract(path, names, filters):
             data, mask = aligned(condition['variable'])
             match &= predicate(data, mask, condition)
         matched = np.flatnonzero(match)
-        chosen = matched[:1000]
+        frequencies=None
+        unique_count=None
+        if unique:
+            codes=[]
+            for name in names:
+                values,missing=aligned(name)
+                values,missing=values.ravel()[matched],missing.ravel()[matched]
+                numeric=np.issubdtype(values.dtype,np.number)
+                if numeric:missing=missing|~np.isfinite(values)
+                normalized=np.where(missing,0 if numeric else '',values)
+                _,inverse=np.unique(normalized,return_inverse=True)
+                inverse[missing]=-1
+                codes.append(inverse)
+            _,first,frequencies=np.unique(np.column_stack(codes),axis=0,return_index=True,return_counts=True)
+            order=np.argsort(first)
+            first,frequencies=first[order],frequencies[order]
+            unique_count=len(first)
+            chosen=matched[first[:1000]]
+        else:
+            chosen = matched[:1000]
         positions = np.unravel_index(chosen, shape) if dims else ()
         columns = [d+' [index]' for d in dims] + names
         rows = [[int(positions[j][i] if isinstance(selections[dims[j]], slice) else selections[dims[j]][positions[j][i]]) for j in range(len(dims))] for i in range(len(chosen))]
@@ -555,12 +701,15 @@ def extract(path, names, filters):
                 if isinstance(value, int) and abs(value) > 9007199254740991:
                     value = str(value)
                 rows[i].append(value)
+        if unique:
+            columns.append('出現回数 [count]')
+            for row,frequency in zip(rows,frequencies[:1000]):row.append(int(frequency))
         out = io.StringIO(newline='')
         writer = csv.writer(out)
         writer.writerow([("'"+c) if c.startswith(('=', '+', '-', '@', '\t', '\r')) else c for c in columns])
         writer.writerows([[("'"+v) if isinstance(v,str) and v.startswith(('=','+','-','@','\t','\r')) else v for v in row] for row in rows])
         return {'columns': columns, 'rows': rows, 'matched': int(len(matched)),
-                'truncated': len(matched) > 1000, 'csv': out.getvalue()}
+                'unique':unique,'uniqueCount':unique_count,'truncated': (unique_count if unique else len(matched)) > 1000, 'csv': out.getvalue()}
 
 
 def fixed_indices(ds, var, axes, indices, fixed_values):
@@ -603,7 +752,7 @@ def main():
         elif request['action'] == 'inspect':
             result = inspect(request['path'])
         elif request['action'] == 'extract':
-            result = extract(request['path'], request['variables'], request.get('filters', []))
+            result = extract(request['path'], request['variables'], request.get('filters', []), request.get('unique',False))
         elif request['action'] == 'plot':
             result = plot(request['path'], request['variable'], request.get('indices', []), request.get('options'))
         else:

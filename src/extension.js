@@ -1,6 +1,7 @@
 const vscode = require('vscode');
 const {spawn} = require('node:child_process');
 const path = require('node:path');
+const {createPlotRunner} = require('./plot-cache');
 const {randomBytes} = require('node:crypto');
 function activate(context) {
  context.subscriptions.push(vscode.commands.registerCommand('netcdf.open', async uri => {
@@ -19,15 +20,17 @@ function activate(context) {
 function render(context, uri, panel) {
   panel.webview.options = { enableScripts: true, localResourceRoots: [] };
   const children=new Set(); let disposed=false; let extraction=null; let currentSheet=null;let sessionEdits=[],sessionCommands=[];
-  panel.onDidDispose(()=>{disposed=true;for(const c of children)c.kill();});
-  function run(request) {return new Promise((resolve,reject)=>{
+  panel.onDidDispose(()=>{disposed=true;cachedRun.clear();for(const c of children)c.kill();});
+  const cachedRun=createPlotRunner(execute);
+  function run(request){const payload={edits:sessionEdits,commands:sessionCommands,...request,path:uri.fsPath,sheet:currentSheet};return cachedRun(payload,vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3'));}
+  function execute(request) {return new Promise((resolve,reject)=>{
    const c=spawn(vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3'),[path.join(context.extensionPath,'python/backend.py')],{env:{...process.env,MPLBACKEND:'Agg',MPLCONFIGDIR:process.env.TMPDIR || '/tmp'}});
    children.add(c);let out='',err='';const timer=setTimeout(()=>{c.kill();reject(Error('120秒でタイムアウトしました。'));},120000);
    c.stdout.on('data',b=>{out+=b;if(out.length>16*1024*1024){c.kill();reject(Error('出力上限を超えました。'));}});
    c.stderr.on('data',b=>{err=(err+b).slice(-8000);});
    c.on('error',e=>{clearTimeout(timer);children.delete(c);reject(new Error('Python を起動できません: '+vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3')+'。現在の WSL / Remote 環境の Python パスを確認してください。'+e.message));});c.stdin.on('error',()=>{});
    c.on('close',code=>{clearTimeout(timer);children.delete(c);try{const r=JSON.parse(out);if(code || r.error)reject(Error(r.error||err));else resolve(r);}catch{reject(Error(err||'Python と requirements.txt のインストールを確認してください。'));}});
-   c.stdin.end(JSON.stringify({edits:sessionEdits,commands:sessionCommands,...request,path:uri.fsPath,sheet:currentSheet}));
+   c.stdin.end(JSON.stringify(request));
   });}
   const nonce=randomBytes(24).toString('hex');
   panel.webview.onDidReceiveMessage(async m=>{
@@ -62,7 +65,7 @@ function render(context, uri, panel) {
     if(!['ready','plot','extract','tablePage'].includes(m.type))return;
     if(m.type==='plot' && (typeof m.variable!=='string'||!Array.isArray(m.indices)||!m.indices.every(Number.isInteger)))throw Error('不正な入力');
     if(m.type==='extract')extraction=null;
-    const r=await run(m.type==='ready'?{action:'inspect'}:m.type==='tablePage'?{action:'tablePage',offset:m.offset,edits:m.edits,commands:m.commands}:m.type==='extract'?{action:'extract',variables:m.variables,filters:m.filters}:{action:'plot',variable:m.variable,indices:m.indices,options:m.options});
+    const r=await run(m.type==='ready'?{action:'inspect'}:m.type==='tablePage'?{action:'tablePage',offset:m.offset,edits:m.edits,commands:m.commands}:m.type==='extract'?{action:'extract',variables:m.variables,filters:m.filters,unique:m.unique}:{action:'plot',variable:m.variable,indices:m.indices,options:m.options});
     if(m.type==='extract')extraction=r.csv;if(m.type==='ready')currentSheet=r.metadata?.sheet||null;
     if(!disposed)panel.webview.postMessage({type:m.type,...r});
    }catch(e){if(!disposed)panel.webview.postMessage({type:'error',error:e.message});}

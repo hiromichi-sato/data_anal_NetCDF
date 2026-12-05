@@ -259,6 +259,44 @@ class BackendTests(unittest.TestCase):
                 plot(self.path,'lat',[],{'mode':'line','alpha':invalid})
         for valid in [0,1]:
             self.assertTrue(plot(self.path,'lat',[],{'mode':'histogram','alpha':valid})['image'])
+    def test_boxplot(self):
+        r=plot(self.path,'temperature',[],{'mode':'boxplot','alpha':.5})
+        self.assertEqual(r['boxplot']['count'],[359])
+        np.testing.assert_allclose(r['boxplot']['quartiles'][0],np.percentile(np.arange(1,360),[25,50,75]))
+        r=plot(self.path,'temperature',[],{'mode':'boxplot','boxDimension':'time','boxOrientation':'horizontal','boxShowFliers':False})
+        self.assertEqual(r['boxplot']['count'],[179,180])
+        with self.assertRaises(ValueError):plot(self.path,'temperature',[],{'mode':'boxplot','boxWhis':0})
+    def test_vector_grouped_statistics(self):
+        from backend import aggregate
+        rng=np.random.default_rng(7)
+        for offset in [0,1e12]:
+            data=np.ma.array(offset+rng.normal(size=(3,40,5)),mask=rng.random((3,40,5))<.2)
+            data[:,0:10,:]=np.ma.masked
+            x=np.arange(40)[::-1].astype(float)
+            actual=aggregate(data,[np.arange(3),x],None,{'group':'width','binWidth':10},2)
+            for group in range(4):
+                selected=data[:,(x>=group*10)&(x<(group+1)*10),:]
+                np.testing.assert_array_equal(actual[1]['count'][:,group],selected.count(axis=(1,2)))
+                np.testing.assert_allclose(actual[0][:,group].filled(np.nan),selected.mean(axis=(1,2)).filled(np.nan),rtol=1e-14,atol=1e-3 if offset else 1e-12,equal_nan=True)
+                np.testing.assert_allclose(actual[1]['std'][:,group].filled(np.nan),selected.std(axis=(1,2),ddof=1).filled(np.nan),rtol=1e-6 if offset else 1e-12,atol=1e-6 if offset else 1e-12,equal_nan=True)
+    def test_two_y_axes(self):
+        from unittest.mock import patch
+        import backend
+        with Dataset(self.path,'a') as ds:
+            ds.createVariable('pressure','f4',('time',))[:]=[1000,1010]
+            ds.variables['pressure'].units='hPa'
+        original=backend.write_plot
+        def capture(fig,ax,out,opts):
+            original(fig,ax,out,opts)
+            self.assertEqual(len(fig.axes),2)
+            self.assertIn('hPa',fig.axes[1].get_ylabel())
+            self.assertAlmostEqual(fig.axes[1].lines[0].get_alpha(),.4)
+        with patch('backend.write_plot',side_effect=capture):
+            r=plot(self.path,'temperature',[],{'mode':'line','axes':[0],'meanAxes':[1,2],'secondaryVariable':'pressure','secondaryColor':'#ff0000','alpha':.4,'showCI':True,'errorBars':'sem'})
+        self.assertEqual(r['secondary']['values'],[1000,1010])
+        self.assertEqual(r['secondary']['count'],[1,1])
+        with self.assertRaises(ValueError):plot(self.path,'lat',[],{'mode':'line','secondaryVariable':'pressure'})
+        with self.assertRaises(ValueError):plot(self.path,'lat',[],{'mode':'line','secondaryVariable':'lat','polar':True})
     def test_invalid_slice(self):
         with self.assertRaises(ValueError):
             plot(self.path, 'temperature', [2])

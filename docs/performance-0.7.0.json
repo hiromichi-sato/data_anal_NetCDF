@@ -1,0 +1,6 @@
+{
+  "baseline_commit": "f6f9d71",
+  "comparison": "same cloud environment; median of 3 runs; cache disabled",
+  "grouping": {"samples":96000,"groups":600,"before_seconds":0.16232689200114692,"after_seconds":0.003295567999884952,"speedup":49.25611973620746},
+  "line_process": {"samples":1000,"before_seconds":1.262102822000088,"after_seconds":0.5936522690008132,"speedup":2.1259967962800106,"includes":"Python startup, data reading, PNG rendering and JSON; excludes browser image decoding"}
+}
