@@ -31,3 +31,20 @@ class ReadCacheTests(unittest.TestCase):
    read_cache.put('a',np.zeros(2),16);read_cache.put('b',np.ones(2),16)
    self.assertIsNone(read_cache.get('a'));self.assertIsNotNone(read_cache.get('b'))
    read_cache.put('big',np.zeros(3),24);self.assertIsNone(read_cache.get('big'));self.assertLessEqual(read_cache.used,16)
+ def test_pages_reuse_rows_calculations_and_hash(self):
+  from unittest.mock import patch
+  import table_source
+  path=Path(self.directory.name)/'pages.csv';path.write_text('v\n'+''.join(f'{i}\n' for i in range(110)))
+  with patch.object(table_source,'_table_rows',wraps=table_source._table_rows) as reader, patch('calculations.calculate_rows',wraps=__import__('calculations').calculate_rows) as calculate, patch.object(table_source.hashlib,'sha256',wraps=table_source.hashlib.sha256) as digest:
+   first=table_source.table_page(path);second=table_source.table_page(path,offset=50)
+   self.assertEqual(second['rows'][0],['50']);self.assertEqual(reader.call_count,1);self.assertEqual(digest.call_count,1);self.assertEqual(calculate.call_count,0)
+   edits=[{'row':0,'column':0,'value':'9'}];commands=['double = v * 2']
+   preview=table_source.table_page(path,edits=edits,commands=commands)
+   table_source.table_page(path,offset=50,edits=edits,commands=commands)
+   self.assertEqual(calculate.call_count,1);self.assertEqual(preview['rows'][0],['9','18.0'])
+   self.assertEqual(table_source.table_page(path)['rows'][0],['0'])
+   target=path.with_name('saved.csv');table_source.save_table(path,target,None,first['version'],edits)
+   self.assertEqual(table_source.table_page(path)['rows'][0],['0'])
+   self.assertEqual(table_source.table_page(target)['rows'][0],['9'])
+   path.write_text('v\n42\n');self.assertEqual(table_source.table_page(path)['rows'][0],['42'])
+   with self.assertRaises(ValueError):table_source.save_table(path,target,None,first['version'],[])

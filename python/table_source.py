@@ -5,16 +5,55 @@ import io
 import os
 import re
 import tempfile
+import sys
+import json
+import read_cache
 from datetime import date, datetime
 from pathlib import Path
 from csv_source import CSVDataset
 
 
-def version(path):
+def version(path,refresh=False):
+    token=read_cache.token(path);key=('table-hash',token)
+    cached=read_cache.get(key)
+    if not refresh and cached is not None:return cached
     digest=hashlib.sha256()
     with open(path,'rb') as stream:
         for chunk in iter(lambda:stream.read(1024*1024),b''):digest.update(chunk)
-    return digest.hexdigest()
+    if token!=read_cache.token(path):raise ValueError('読み込み中に元ファイルが変更されました。')
+    value=digest.hexdigest();read_cache.put(key,value,len(value))
+    return value
+
+
+def row_bytes(rows):
+    return sys.getsizeof(rows)+sum(sys.getsizeof(row)+sum(sys.getsizeof(value) for value in row) for row in rows)
+
+
+def edited_rows(rows,edits):
+    if not isinstance(edits,list) or len(edits)>10000:raise ValueError('編集は10000セル以内にしてください。')
+    result=list(rows);copied=set()
+    for edit in edits:
+        if not isinstance(edit,dict):raise ValueError('編集セルが不正です。')
+        index=edit.get('row')
+        if type(index) is int and 0<=index<len(rows)-1 and index not in copied:
+            result[index+1]=list(rows[index+1]);copied.add(index)
+    apply_edits(result,edits)
+    return result
+
+
+def prepared_rows(path,sheet,edits,commands):
+    if not edits and not commands:
+        rows,info=table_rows(path,sheet);return rows,info,[]
+    state=hashlib.sha256(json.dumps([edits,commands],sort_keys=True).encode()).hexdigest()
+    token=read_cache.token(path);key=('prepared-rows',token,sheet,state)
+    cached=read_cache.get(key)
+    if cached is not None:return cached
+    rows,info=table_rows(path,sheet)
+    from calculations import calculate_rows
+    rows,assigned=calculate_rows(edited_rows(rows,edits),commands)
+    result=(tuple(tuple(row) for row in rows),info,assigned)
+    if token==read_cache.token(path):read_cache.put(key,result,row_bytes(result[0]))
+    return result
 
 
 def workbook_sheet(path,sheet=None):
@@ -58,7 +97,7 @@ class ExcelDataset(CSVDataset):
         self.sheets=names;self.sheet=active
 
 
-def table_rows(path,sheet=None):
+def _table_rows(path,sheet=None):
     if str(path).lower().endswith('.parquet'):
         from parquet_source import parquet_rows
         return parquet_rows(path)
@@ -78,19 +117,26 @@ def table_rows(path,sheet=None):
     return rows,{'encoding':encoding,'delimiter':dialect.delimiter}
 
 
+def table_rows(path,sheet=None):
+    token=read_cache.token(path);key=('raw-rows',token,sheet)
+    cached=read_cache.get(key)
+    if cached is not None:return cached
+    rows,info=_table_rows(path,sheet)
+    result=(tuple(tuple(row) for row in rows),{**info,'original_width':len(rows[0])})
+    if token==read_cache.token(path):read_cache.put(key,result,row_bytes(result[0]))
+    return result
+
+
 def table_page(path,sheet=None,offset=0,edits=None,commands=None):
     if type(offset) is not int or offset<0:raise ValueError('ページ番号が不正です。')
     original_version=version(path)
-    rows,info=table_rows(path,sheet)
+    rows,info,assigned=prepared_rows(path,sheet,edits or [],commands or [])
     if version(path)!=original_version:raise ValueError('読み込み中に元ファイルが変更されました。再読み込みしてください。')
-    original_width=len(rows[0])
-    apply_edits(rows,edits or [])
-    from calculations import calculate_rows
-    rows,assigned=calculate_rows(rows,commands or [])
-    data=rows[1:];page=data[offset:offset+50]
-    return {'headers':rows[0],'rows':[[str(v)[:2000] for v in row] for row in page],
+    original_width=info.get('original_width',len(rows[0]))
+    page=rows[offset+1:offset+51]
+    return {'headers':list(rows[0]),'rows':[[str(v)[:2000] for v in row] for row in page],
             'truncated':[[len(str(v))>2000 for v in row] for row in page],
-            'offset':offset,'total':len(data),'version':original_version,'computed':assigned,'originalWidth':original_width,**info}
+            'offset':offset,'total':len(rows)-1,'version':original_version,'computed':assigned,'originalWidth':original_width,**info}
 
 
 def apply_edits(rows,edits):
@@ -103,14 +149,13 @@ def apply_edits(rows,edits):
 
 
 def save_table(path,target,sheet,expected_version,edits,commands=None):
-    if version(path)!=expected_version:raise ValueError('元ファイルが変更されています。開き直してから編集してください。')
+    if version(path,refresh=True)!=expected_version:raise ValueError('元ファイルが変更されています。開き直してから編集してください。')
     suffix=Path(path).suffix.lower()
     destination=Path(target).suffix.lower()
     if suffix not in ('.csv','.xlsx','.parquet') or destination not in (suffix,'.nc'):raise ValueError('元と同じ形式、または NetCDF（.nc）で保存してください。')
     rows,info=table_rows(path,sheet)
-    apply_edits(rows,edits)
     from calculations import calculate_rows
-    rows,assigned=calculate_rows(rows,commands or [])
+    rows,assigned=calculate_rows(edited_rows(rows,edits),commands or [])
     workbook=None
     descriptor,temporary=tempfile.mkstemp(prefix='.data-explorer-',suffix=destination,dir=str(Path(target).parent))
     os.close(descriptor)
@@ -140,7 +185,7 @@ def save_table(path,target,sheet,expected_version,edits,commands=None):
                     value=row[column-1]
                     worksheet.cell(r,column).value=None if value=='' else float(value)
             workbook.save(temporary)
-        if version(path)!=expected_version:raise ValueError('保存中に元ファイルが変更されました。再読み込みしてください。')
+        if version(path,refresh=True)!=expected_version:raise ValueError('保存中に元ファイルが変更されました。再読み込みしてください。')
         os.replace(temporary,target)
         return {'path':target,'changed':len(edits),'computed':assigned}
     finally:
@@ -149,10 +194,7 @@ def save_table(path,target,sheet,expected_version,edits,commands=None):
 
 
 def derived_table(path,sheet,edits,commands):
-    rows,info=table_rows(path,sheet)
-    apply_edits(rows,edits)
-    from calculations import calculate_rows
-    rows,assigned=calculate_rows(rows,commands)
+    rows,info,assigned=prepared_rows(path,sheet,edits,commands)
     if str(path).lower().endswith('.parquet'):
         from parquet_source import ParquetDataset,updated_parquet
         data=ParquetDataset(path,updated_parquet(path,rows,edits,assigned))
@@ -248,7 +290,7 @@ def write_dataset_netcdf(data,target):
 def export_netcdf(source,target):
     import shutil
     if Path(target).suffix.lower() not in ('.nc','.nc4','.cdf'):raise ValueError('NetCDF の保存先は .nc / .nc4 / .cdf にしてください。')
-    original_version=version(source)
+    original_version=version(source,refresh=True)
     descriptor,temporary=tempfile.mkstemp(prefix='.data-explorer-',suffix='.nc',dir=str(Path(target).parent));os.close(descriptor)
     try:
         if str(source).lower().endswith('.npz'):
@@ -257,7 +299,7 @@ def export_netcdf(source,target):
         elif str(source).lower().endswith(('.nc','.nc4','.cdf')):
             shutil.copyfile(source,temporary)
         else:raise ValueError('表データは「名前を付けて保存」で NetCDF を選択してください。')
-        if version(source)!=original_version:raise ValueError('保存中に元ファイルが変更されました。')
+        if version(source,refresh=True)!=original_version:raise ValueError('保存中に元ファイルが変更されました。')
         os.replace(temporary,target)
         return {'path':target}
     finally:

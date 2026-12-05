@@ -11,6 +11,7 @@ FUNCTIONS={'sqrt':np.sqrt,'abs':np.abs,'log':np.log,'log10':np.log10,'exp':np.ex
 
 def calculate_rows(rows,commands):
     if not isinstance(commands,list) or len(commands)>20:raise ValueError('計算式は20個以内にしてください。')
+    if not commands:return rows,[]
     result=[list(row) for row in rows];headers=result[0];size=len(result)-1
     environment={}
     def column(name):

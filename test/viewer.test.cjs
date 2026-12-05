@@ -58,3 +58,21 @@ const largeMessages=[];const largeDom=new JSDOM(fs.readFileSync('src/viewer.html
 largeDom.window.dispatchEvent(new largeDom.window.MessageEvent('message',{data:{type:'ready',dump:'',groups:[],coordinates:{},variables:[{name:'v',dimensions:['y','x'],shape:[1536,2048]}]}}));
 assert.equal(largeDom.window.document.getElementById('render').value,'pcolormesh');
 largeDom.window.document.getElementById('graphJSON').value='{"preset":"auto","render":"contour"}';largeDom.window.document.getElementById('form').dispatchEvent(new largeDom.window.Event('submit',{cancelable:true}));assert.equal(largeMessages.at(-1).options.render,'contour');largeDom.window.close();
+// Large metadata lists keep selection nodes and bound initial DOM construction.
+const fastDom=new JSDOM(fs.readFileSync('src/viewer.html','utf8'),{runScripts:'dangerously',beforeParse(w){w.acquireVsCodeApi=()=>({postMessage:()=>{}});}});
+const fw=fastDom.window,fe=id=>fw.document.getElementById(id);
+fw.dispatchEvent(new fw.MessageEvent('message',{data:{type:'ready',dump:'',groups:[],coordinates:{},variables:Array.from({length:450},(_,i)=>({name:'v'+i,dimensions:['x'],shape:[3]}))}}));
+assert.equal(fe('variableList').querySelectorAll('[data-variable]').length,200);
+const firstRow=fe('variableList').querySelector('[data-variable="v0"]');fe('variableList').querySelector('[data-variable="v1"]').click();assert.equal(fe('variableList').querySelector('[data-variable="v0"]'),firstRow);
+fe('variableList').lastElementChild.click();assert.equal(fe('variableList').querySelectorAll('[data-variable]').length,400);
+fe('variableSearch').value='v449';fe('variableSearch').dispatchEvent(new fw.Event('input'));assert.equal(fe('variableList').querySelector('[data-variable]').dataset.variable,'v449');
+// Column paging does not request the backend and retains unsaved cell values.
+const headers=Array.from({length:40},(_,i)=>'col'+i),rows=[headers.map((_,i)=>String(i))];
+fw.dispatchEvent(new fw.MessageEvent('message',{data:{type:'tablePage',headers,rows,truncated:[headers.map(()=>false)],offset:0,total:1,version:'a',computed:[]}}));
+assert.equal(fe('editorTable').querySelectorAll('input').length,24);
+const input=fe('editorTable').querySelector('input[data-column="0"]');input.value='changed';input.dispatchEvent(new fw.Event('change'));
+fe('nextColumns').click();assert.ok(fe('editorTable').querySelector('input[data-column="39"]'));assert.equal(fe('editorTable').querySelectorAll('input').length,16);
+fe('previousColumns').click();assert.equal(fe('editorTable').querySelector('input[data-column="0"]').value,'changed');
+fw.dispatchEvent(new fw.MessageEvent('message',{data:{type:'tablePage',headers,rows:[['computed',...rows[0].slice(1)]],truncated:[headers.map(()=>false)],offset:0,total:1,version:'a',computed:['col0']}}));
+fe('nextColumns').click();fe('previousColumns').click();assert.equal(fe('editorTable').querySelector('input[data-column="0"]').value,'computed');fastDom.window.close();
+console.log('Large metadata reuse and wide-table column paging passed.');

@@ -1,0 +1,61 @@
+{
+  "operation": "50-row table paging, resident JSONL worker; first page excluded",
+  "rows": 30000,
+  "columns": 12,
+  "repetitions": 7,
+  "python": "3.12.14",
+  "results": {
+    "0.9.0": {
+      "plain": {
+        "median_seconds": 0.061316,
+        "samples_seconds": [
+          0.121485,
+          0.057745,
+          0.081309,
+          0.196555,
+          0.055361,
+          0.058738,
+          0.061316
+        ]
+      },
+      "with_calculation": {
+        "median_seconds": 0.085889,
+        "samples_seconds": [
+          0.085626,
+          0.085889,
+          0.146451,
+          0.08418,
+          0.085206,
+          0.143235,
+          0.094728
+        ]
+      }
+    },
+    "current": {
+      "plain": {
+        "median_seconds": 0.000223,
+        "samples_seconds": [
+          0.000302,
+          0.000223,
+          0.000244,
+          0.000213,
+          0.000196,
+          0.000183,
+          0.001006
+        ]
+      },
+      "with_calculation": {
+        "median_seconds": 0.000297,
+        "samples_seconds": [
+          0.000334,
+          0.000412,
+          0.000297,
+          0.000248,
+          0.000297,
+          0.000252,
+          0.000249
+        ]
+      }
+    }
+  }
+}
