@@ -1,5 +1,5 @@
 const vscode = require('vscode');
-const {spawn} = require('node:child_process');
+const {PythonWorker}=require('./python-worker');
 const path = require('node:path');
 const {createPlotRunner} = require('./plot-cache');
 const {randomBytes} = require('node:crypto');
@@ -19,19 +19,11 @@ function activate(context) {
 }
 function render(context, uri, panel) {
   panel.webview.options = { enableScripts: true, localResourceRoots: [] };
-  const children=new Set(); let disposed=false; let extraction=null; let currentSheet=null;let sessionEdits=[],sessionCommands=[];
-  panel.onDidDispose(()=>{disposed=true;cachedRun.clear();for(const c of children)c.kill();});
+  const worker=new PythonWorker(path.join(context.extensionPath,'python/backend.py')); const children=new Set(); let disposed=false; let extraction=null; let currentSheet=null;let sessionEdits=[],sessionCommands=[];
+  panel.onDidDispose(()=>{disposed=true;worker.dispose();cachedRun.clear();for(const c of children)c.kill();});
   const cachedRun=createPlotRunner(execute);
   function run(request){const payload={edits:sessionEdits,commands:sessionCommands,...request,path:uri.fsPath,sheet:currentSheet};return cachedRun(payload,vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3'));}
-  function execute(request) {return new Promise((resolve,reject)=>{
-   const c=spawn(vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3'),[path.join(context.extensionPath,'python/backend.py')],{env:{...process.env,MPLBACKEND:'Agg',MPLCONFIGDIR:process.env.TMPDIR || '/tmp'}});
-   children.add(c);let out='',err='';const timer=setTimeout(()=>{c.kill();reject(Error('120秒でタイムアウトしました。'));},120000);
-   c.stdout.on('data',b=>{out+=b;if(out.length>16*1024*1024){c.kill();reject(Error('出力上限を超えました。'));}});
-   c.stderr.on('data',b=>{err=(err+b).slice(-8000);});
-   c.on('error',e=>{clearTimeout(timer);children.delete(c);reject(new Error('Python を起動できません: '+vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3')+'。現在の WSL / Remote 環境の Python パスを確認してください。'+e.message));});c.stdin.on('error',()=>{});
-   c.on('close',code=>{clearTimeout(timer);children.delete(c);try{const r=JSON.parse(out);if(code || r.error)reject(Error(r.error||err));else resolve(r);}catch{reject(Error(err||'Python と requirements.txt のインストールを確認してください。'));}});
-   c.stdin.end(JSON.stringify(request));
-  });}
+  function execute(request){return worker.run(request,vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3'));}
   const nonce=randomBytes(24).toString('hex');
   panel.webview.onDidReceiveMessage(async m=>{
    try {

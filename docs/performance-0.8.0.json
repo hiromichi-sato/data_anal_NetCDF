@@ -1,0 +1,25 @@
+{
+  "comparison": "0.7.0 one-shot process vs 0.8.0 resident worker; median of 3; plot-result cache bypassed; alpha changes each request; first plot is measured after metadata and 1 second of user setup (background renderer warm-up)",
+  "cases": [
+    {
+      "file": "table.csv",
+      "source_bytes": 3420230,
+      "previous_ms": 1048.58662,
+      "metadata_ms": 393.59710600000017,
+      "first_plot_after_metadata_and_1s_setup_ms": 154.54166900000018,
+      "first_plot_speedup": 6.785138447029447,
+      "replot_ms": 155.1438330000001,
+      "replot_speedup": 6.75880310369797
+    },
+    {
+      "file": "large.nc",
+      "source_bytes": 10792904,
+      "previous_ms": 770.823441999999,
+      "metadata_ms": 136.64880899999844,
+      "first_plot_after_metadata_and_1s_setup_ms": 256.0389720000021,
+      "first_plot_speedup": 3.0105707579547407,
+      "replot_ms": 195.79438500000106,
+      "replot_speedup": 3.9369026951411032
+    }
+  ]
+}

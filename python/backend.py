@@ -6,6 +6,7 @@ import sys
 import numpy as np
 from netCDF4 import Dataset as NetCDFDataset
 from csv_source import CSVDataset
+import read_cache
 from table_source import ExcelDataset, table_page, save_table, derived_table
 SOURCE_SHEET = None
 SOURCE_EDITS = []
@@ -13,9 +14,12 @@ SOURCE_COMMANDS = []
 
 
 def Dataset(path):
-    if (SOURCE_EDITS or SOURCE_COMMANDS) and str(path).lower().endswith(('.csv','.xlsx')):return derived_table(path,SOURCE_SHEET,SOURCE_EDITS,SOURCE_COMMANDS)
-    if str(path).lower().endswith(".xlsx"):return ExcelDataset(path,SOURCE_SHEET)
-    return CSVDataset(path) if str(path).lower().endswith(".csv") else NetCDFDataset(path)
+    if (SOURCE_EDITS or SOURCE_COMMANDS) and str(path).lower().endswith(('.csv','.xlsx')):
+        import hashlib
+        variant=hashlib.sha256(json.dumps([SOURCE_EDITS,SOURCE_COMMANDS],sort_keys=True).encode()).hexdigest()
+        return read_cache.table(path,SOURCE_SHEET,lambda:derived_table(path,SOURCE_SHEET,SOURCE_EDITS,SOURCE_COMMANDS),variant)
+    if str(path).lower().endswith(".xlsx"):return read_cache.table(path,SOURCE_SHEET,lambda:ExcelDataset(path,SOURCE_SHEET))
+    return read_cache.table(path,None,lambda:CSVDataset(path)) if str(path).lower().endswith(".csv") else read_cache.Dataset(NetCDFDataset(path),path)
 
 MAX_COORD = 100
 MAX_GRID = 256
@@ -299,7 +303,7 @@ def write_plot(fig, ax, out, options):
             if not isinstance(bounds,list) or len(bounds)!=2 or not np.isfinite(bounds).all() or bounds[0]>=bounds[1]:raise ValueError(key+' は小さい順の有限数2要素にしてください。')
             setter(bounds)
     if 'grid' in options:ax.grid(bool(options['grid']),alpha=.25)
-    fig.savefig(out,format='png',dpi=dpi)
+    fig.savefig(out,format='png',dpi=dpi,pil_kwargs={'compress_level':1})
 
 
 def boxplot_plot(path,name,options):
@@ -738,9 +742,8 @@ def fixed_indices(ds, var, axes, indices, fixed_values):
     return result
 
 
-def main():
+def handle(request):
     global SOURCE_SHEET, SOURCE_EDITS, SOURCE_COMMANDS
-    request = json.load(sys.stdin)
     SOURCE_SHEET = request.get('sheet')
     SOURCE_EDITS=request.get('edits',[])
     SOURCE_COMMANDS=request.get('commands',[])
@@ -757,10 +760,40 @@ def main():
             result = plot(request['path'], request['variable'], request.get('indices', []), request.get('options'))
         else:
             raise ValueError('Unknown action')
-        print(json.dumps(result, ensure_ascii=True, default=scalar))
+        return result
     except Exception as exc:
-        print(json.dumps({'error': str(exc)}))
-        sys.exit(1)
+        return {'error':str(exc)}
+
+
+def warm_plotting():
+    # Run after metadata has been delivered, without reading the data variable.
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    figure=plt.figure(figsize=(1,1))
+    try:
+        figure.text(.1,.5,'0123456789 Data')
+        figure.canvas.draw()
+    finally:plt.close(figure)
+
+
+def main():
+    warmed=False
+    if '--worker' in sys.argv:
+        for line in sys.stdin:
+            request={}
+            try:
+                request=json.loads(line)
+                result=handle(request)
+            except Exception as exc:result={'error':str(exc)}
+            print(json.dumps(result,ensure_ascii=True,default=scalar),flush=True)
+            if not warmed and request.get('action')=='inspect' and 'error' not in result:
+                try:warm_plotting();warmed=True
+                except Exception:pass # A plotting failure is reported by the actual plot request.
+    else:
+        result=handle(json.load(sys.stdin))
+        print(json.dumps(result,ensure_ascii=True,default=scalar))
+        if 'error' in result:sys.exit(1)
 
 
 if __name__ == '__main__':

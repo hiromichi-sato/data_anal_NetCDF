@@ -53,3 +53,8 @@ el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
 assert.deepEqual(Array.from(messages.at(-1).options.axes),[0]);assert.deepEqual(Array.from(messages.at(-1).options.meanAxes),[1]);assert.equal(messages.at(-1).indices.length,0);assert.deepEqual(Array.from(messages.at(-1).options.figureSize),[7,4]);assert.equal(messages.at(-1).options.alpha,0.25);
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));el('resetPlot').click();assert.equal(JSON.parse(el('graphJSON').value).preset,'auto');
 dom.window.close();console.log('Viewer UI: 4D depth selection, contour settings, line mode and 1D variables passed.');
+
+const largeMessages=[];const largeDom=new JSDOM(fs.readFileSync('src/viewer.html','utf8'),{runScripts:'dangerously',beforeParse(w){w.acquireVsCodeApi=()=>({postMessage:m=>largeMessages.push(m)});}});
+largeDom.window.dispatchEvent(new largeDom.window.MessageEvent('message',{data:{type:'ready',dump:'',groups:[],coordinates:{},variables:[{name:'v',dimensions:['y','x'],shape:[1536,2048]}]}}));
+assert.equal(largeDom.window.document.getElementById('render').value,'pcolormesh');
+largeDom.window.document.getElementById('graphJSON').value='{"preset":"auto","render":"contour"}';largeDom.window.document.getElementById('form').dispatchEvent(new largeDom.window.Event('submit',{cancelable:true}));assert.equal(largeMessages.at(-1).options.render,'contour');largeDom.window.close();

@@ -52,11 +52,7 @@ def workbook_sheet(path,sheet=None):
 class ExcelDataset(CSVDataset):
     def __init__(self,path,sheet=None):
         rows,names,active=workbook_sheet(path,sheet)
-        stream=io.StringIO(newline='');csv.writer(stream).writerows(rows)
-        # Reuse the same typed-column inference without leaking workbook files.
-        with tempfile.TemporaryDirectory(prefix='data-explorer-') as directory:
-            temporary=Path(directory)/'sheet.csv';temporary.write_text(stream.getvalue(),encoding='utf-8')
-            super().__init__(temporary)
+        self._initialize(rows[0],[list(column) for column in zip(*rows[1:])],'Excel XML',',')
         self.data_model='XLSX'
         self.attributes.update(sheet=active,sheets=', '.join(names),formula_values='Cached Excel results; formulas are not recalculated')
         self.sheets=names;self.sheet=active
@@ -148,10 +144,8 @@ def derived_table(path,sheet,edits,commands):
     apply_edits(rows,edits)
     from calculations import calculate_rows
     rows,assigned=calculate_rows(rows,commands)
-    stream=io.StringIO(newline='');csv.writer(stream).writerows(rows)
-    with tempfile.TemporaryDirectory(prefix='data-explorer-session-') as directory:
-        file=Path(directory)/'session.csv';file.write_text(stream.getvalue(),encoding='utf-8')
-        data=CSVDataset(file)
+    data=CSVDataset.__new__(CSVDataset)
+    data._initialize(rows[0],[list(column) for column in zip(*rows[1:])],info.get('encoding','Excel XML'),info.get('delimiter',','))
     data.data_model='XLSX' if str(path).lower().endswith('.xlsx') else 'CSV'
     data.sheets=info.get('sheets',[]);data.sheet=info.get('sheet')
     data.attributes.update(session='In-memory edits and calculations; source file unchanged',calculated_columns=', '.join(assigned),edited_cells=len(edits))

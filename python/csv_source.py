@@ -57,18 +57,24 @@ class CSVDataset:
             if cells > 2000000: raise ValueError('CSV は200万セル以内にしてください。')
             for column, value in zip(columns, row): column.append(value)
         if not columns[0]: raise ValueError('CSV にデータ行がありません。')
+        self._initialize(headers,columns,encoding,dialect.delimiter)
+
+    def _initialize(self,headers,columns,encoding,delimiter):
+        if not columns or not columns[0]:raise ValueError('表にデータ行がありません。')
         dimension = 'row'
         while dimension in headers: dimension = '_'+dimension
         self.dimensions = {dimension: Dimension(len(columns[0]))}
         self.variables = {}
         for name, raw_values in zip(headers, columns):
             mask = np.array([v.strip().lower() in ('', 'na', 'n/a', 'null', 'nan') for v in raw_values])
-            present = [v.strip() for v,m in zip(raw_values, mask) if not m]
+            strings=np.char.strip(np.asarray(raw_values,dtype=str))
+            unsigned=np.char.lstrip(strings,'+-')
+            digit=np.char.isdecimal(unsigned)
             attributes = {'long_name': name}
             try:
-                if any(re.fullmatch(r'[+-]?0\d+', v) for v in present): raise ValueError('preserve leading zero ID')
-                integer = bool(present) and all(re.fullmatch(r'[+-]?\d+', v) for v in present)
-                values = np.array([0 if m else int(v) if integer else float(v) for v,m in zip(raw_values,mask)],dtype='i8' if integer else 'f8')
+                if np.any(~mask & digit & np.char.startswith(unsigned,'0') & (np.char.str_len(unsigned)>1)): raise ValueError('preserve leading zero ID')
+                integer = bool(np.any(~mask)) and bool(np.all(digit[~mask]))
+                values = np.where(mask,'0',strings).astype('i8' if integer else 'f8')
                 mask |= ~np.isfinite(values)
             except (ValueError, OverflowError):
                 dates = []
@@ -87,7 +93,7 @@ class CSVDataset:
         self.variables[dimension] = Column(np.ma.array(np.arange(len(columns[0]))),dimension,{'long_name':'CSV row index (0-based)'})
         self.groups = {}
         self.data_model = 'CSV'
-        self.attributes = {'encoding':encoding,'delimiter':repr(dialect.delimiter),'rows':len(columns[0]),'columns':len(headers),
+        self.attributes = {'encoding':encoding,'delimiter':repr(delimiter),'rows':len(columns[0]),'columns':len(headers),
                            'missing_values':'empty, NA, N/A, NULL, NaN; non-finite numeric values excluded'}
     def ncattrs(self): return list(self.attributes)
     def getncattr(self,name): return self.attributes[name]
