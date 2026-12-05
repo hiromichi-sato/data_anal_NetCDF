@@ -35,4 +35,16 @@ el('extractForm').dispatchEvent(new w.Event('submit',{cancelable:true}));
 assert.equal(messages.at(-1).type,'extract');assert.equal(messages.at(-1).filters[0].value,'35');
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'extract',columns:['ID','salt'],rows:[[20,34.5]],matched:1,truncated:false}}));
 assert.ok(el('results').textContent.includes('34.5'));assert.equal(el('saveCsv').disabled,false);el('saveCsv').click();assert.equal(messages.at(-1).type,'saveCsv');
+// Averaging, CI/error bars and polar options must reach the backend together.
+w.dispatchEvent(new w.MessageEvent('message',{data:{type:'ready',dump:'',groups:[],coordinates:{time:{values:[0,1],units:'days since 2000-01-01'}},variables:[{name:'v',dimensions:['time','obs'],shape:[2,5]},{name:'latitude',dimensions:['obs'],shape:[5]},{name:'longitude',dimensions:['obs'],shape:[5]}]}}));
+el('variable').value='v';el('variable').dispatchEvent(new w.Event('change'));
+el('mode').value='line';el('mode').dispatchEvent(new w.Event('change'));el('x').value='0';el('x').dispatchEvent(new w.Event('change'));
+const mean=el('indices').querySelector('select');mean.value='mean';mean.dispatchEvent(new w.Event('change'));
+el('group').value='month';el('showCI').checked=true;el('errorBars').value='std';el('polar').checked=true;
+el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
+assert.deepEqual(Array.from(messages.at(-1).options.meanAxes),[1]);assert.equal(messages.at(-1).indices.length,0);assert.equal(messages.at(-1).options.group,'month');assert.equal(messages.at(-1).options.showCI,true);assert.equal(messages.at(-1).options.errorBars,'std');assert.equal(messages.at(-1).options.polar,true);
+w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));
+el('geo').checked=true;el('geo').dispatchEvent(new w.Event('change'));el('mode').value='horizontal';el('geoLayout').value='points';el('mode').dispatchEvent(new w.Event('change'));el('x').value='1';el('x').dispatchEvent(new w.Event('change'));
+el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
+assert.deepEqual(Array.from(messages.at(-1).options.axes),[1]);assert.equal(messages.at(-1).options.geoCoordinates.latitude,'latitude');assert.equal(messages.at(-1).options.geoCoordinates.longitude,'longitude');assert.equal(messages.at(-1).options.group,'none');assert.equal(messages.at(-1).options.polar,false);
 dom.window.close();console.log('Viewer UI: 4D depth selection, contour settings, line mode and 1D variables passed.');

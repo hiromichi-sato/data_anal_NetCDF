@@ -128,6 +128,86 @@ class BackendTests(unittest.TestCase):
         r=extract(p,['ID'],[{'variable':'ID','value':'9007199254740993'}])
         self.assertEqual(r['matched'],1)
         self.assertEqual(r['rows'][0][-1],'9007199254740993')
+    def test_dimension_mean_statistics(self):
+        r=plot(self.path,'temperature',[],{'mode':'line','axes':[0],'meanAxes':[1,2],'showCI':True,'errorBars':'sem'})
+        raw=np.ma.array(np.arange(360).reshape(2,12,15),mask=False)
+        raw.mask[0,0,0]=True
+        np.testing.assert_allclose(r['values'],raw.mean(axis=(1,2)))
+        self.assertEqual(r['statistics']['count'],[179,180])
+        from scipy.stats import t
+        expected=raw[0].std(ddof=1)/np.sqrt(179)*t.ppf(.975,178)
+        self.assertAlmostEqual(r['statistics']['ci95'][0],expected)
+    def test_coordinate_bin_mean(self):
+        r=plot(self.path,'lat',[],{'mode':'line','group':'width','binWidth':2,'showCI':True,'errorBars':'std'})
+        np.testing.assert_allclose(r['values'],[.5,2.5,4.5,6.5,8.5,10.5])
+        self.assertEqual(r['statistics']['count'],[2]*6)
+        self.assertAlmostEqual(r['statistics']['std'][0],np.sqrt(.5))
+        r=plot(self.path,'lat',[],{'mode':'line','group':'width','binWidth':100})
+        self.assertEqual(r['shape'],[1])
+        self.assertEqual(r['values'],[5.5])
+    def test_calendar_month_mean(self):
+        p=str(Path(self.temp.name)/'time.nc')
+        with Dataset(p,'w') as ds:
+            ds.createDimension('time',4)
+            c=ds.createVariable('time','f8',('time',))
+            c.units='days since 2001-01-01';c.calendar='360_day';c[:]=[0,15,30,45]
+            ds.createVariable('v','f4',('time',))[:]=[2,4,6,8]
+        r=plot(p,'v',[],{'mode':'line','group':'month','showCI':True,'errorBars':'ci95'})
+        self.assertEqual(r['values'],[3,7])
+        self.assertEqual(r['tickLabels'],['2001-01','2001-02'])
+        self.assertEqual(r['statistics']['count'],[2,2])
+        with self.assertRaises(ValueError):
+            plot(self.path,'lat',[],{'mode':'line','group':'month'})
+    def test_singleton_uncertainty(self):
+        r=plot(self.path,'lat',[],{'mode':'line','showCI':True,'errorBars':'ci95'})
+        self.assertEqual(r['statistics']['count'],[1]*12)
+        self.assertTrue(all(v is None for v in r['statistics']['ci95']))
+    def test_polar(self):
+        r=plot(self.path,'lat',[],{'mode':'line','polar':True,'angleUnit':'degrees','group':'width','binWidth':2,'showCI':True,'errorBars':'sem'})
+        self.assertTrue(r['polar'])
+        r=plot(self.path,'temperature',[1],{'polar':True})
+        self.assertTrue(r['polar'])
+    def test_horizontal_coordinate_layouts(self):
+        for layout in ['regular','curvilinear','points']:
+            with self.subTest(layout=layout):
+                p=str(Path(self.temp.name)/(layout+'.nc'))
+                with Dataset(p,'w') as ds:
+                    if layout=='points':
+                        ds.createDimension('station',5)
+                        dims=('station',);shape=(5,)
+                        lat=ds.createVariable('latitude','f4',dims);lon=ds.createVariable('longitude','f4',dims)
+                        lat[:]=[30,30,31,31,30.5];lon[:]=[140,141,140,141,140.5]
+                    else:
+                        ds.createDimension('j',3);ds.createDimension('i',4)
+                        dims=('j','i');shape=(3,4)
+                        if layout=='regular':
+                            ds.createVariable('latitude','f4',('j',))[:]=[30,31,32]
+                            ds.createVariable('longitude','f4',('i',))[:]=[140,141,142,143]
+                        else:
+                            yy,xx=np.meshgrid(np.arange(3),np.arange(4),indexing='ij')
+                            ds.createVariable('latitude','f4',dims)[:]=30+yy+xx*.1
+                            ds.createVariable('longitude','f4',dims)[:]=140+xx+yy*.1
+                    ds.createVariable('v','f4',dims)[:]=np.arange(np.prod(shape)).reshape(shape)
+                r=plot(p,'v',[],{'mode':'horizontal','axes':list(range(len(shape))),'geoCoordinates':{'latitude':'latitude','longitude':'longitude'}})
+                self.assertEqual(r['geometry'],'scattered' if layout=='points' else 'curvilinear/grid')
+                self.assertTrue(r['image'])
+    def test_invalid_mean_options(self):
+        for opts in [{'meanAxes':[0],'axes':[0],'mode':'line'},{'group':'width','binWidth':0,'mode':'line','axes':[0]}, {'group':'bad','mode':'line','axes':[0]}]:
+            with self.subTest(opts=opts),self.assertRaises(ValueError):
+                plot(self.path,'temperature',[0,0],opts)
+    def test_time_dependent_scattered_horizontal(self):
+        p=str(Path(self.temp.name)/'stations.nc')
+        with Dataset(p,'w') as ds:
+            ds.createDimension('time',2);ds.createDimension('obs',4)
+            ds.createVariable('lat','f4',('obs',))[:]=[30,30,31,31]
+            ds.createVariable('lon','f4',('obs',))[:]=[140,141,140,141]
+            ds.createVariable('v','f4',('time','obs'))[:]=[[1,2,3,4],[3,4,5,6]]
+        r=plot(p,'v',[],{'mode':'horizontal','axes':[1],'meanAxes':[0],'geoCoordinates':{'latitude':'lat','longitude':'lon'}})
+        self.assertEqual(r['geometry'],'scattered')
+        self.assertEqual(r['meanAxes'],['time'])
+        with Dataset(p,'a') as ds:ds.variables['lat'][:]=[30]*4
+        r=plot(p,'v',[0],{'mode':'horizontal','axes':[1],'geoCoordinates':{'latitude':'lat','longitude':'lon'}})
+        self.assertEqual(r['geometry'],'points (no contour)')
     def test_invalid_slice(self):
         with self.assertRaises(ValueError):
             plot(self.path, 'temperature', [2])

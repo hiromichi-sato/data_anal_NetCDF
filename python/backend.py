@@ -33,7 +33,7 @@ def inspect(path):
                 value = str(scalar(var.getncattr(attr)))
                 lines.append(f'        {name}:{attr} = {value[:2000]} ;')
             if var.ndim >= 1 and np.issubdtype(var.dtype, np.number) and all(var.shape):
-                variables.append({'name': name, 'dimensions': list(var.dimensions), 'shape': list(var.shape)})
+                variables.append({'name': name, 'dimensions': list(var.dimensions), 'shape': list(var.shape), 'units': str(getattr(var,'units','')), 'standardName': str(getattr(var,'standard_name',''))})
         lines.append('// global attributes:')
         for attr in ds.ncattrs():
             lines.append(f'    :{attr} = {str(scalar(ds.getncattr(attr)))[:2000]} ;')
@@ -55,11 +55,166 @@ def inspect(path):
 COLORMAPS = ['viridis', 'plasma', 'inferno', 'cividis', 'turbo', 'coolwarm', 'RdBu_r', 'gray']
 
 
+def sample_statistics(samples, axes):
+    """Equal-weight sample mean, SD, SEM and Student-t confidence interval."""
+    from scipy.stats import t
+    samples = np.ma.masked_invalid(samples)
+    if not axes:
+        count = (~np.ma.getmaskarray(samples)).astype(int)
+        mean = samples
+        spread = np.ma.masked_all(samples.shape)
+    else:
+        count = samples.count(axis=axes)
+        mean = samples.mean(axis=axes)
+        spread = np.ma.std(samples, axis=axes, ddof=1)
+    sem = spread / np.sqrt(np.maximum(count, 1))
+    ci = sem * t.ppf(0.975, np.maximum(count-1, 1))
+    return mean, {'count': count, 'std': spread, 'sem': sem, 'ci95': ci}
+
+
+def aggregate(data, coords, coord_var, options, displayed_ndim):
+    """Keep plotted axes, reduce selected sample dimensions and/or group the last plotted axis."""
+    grouping = options.get('group', 'none')
+    if grouping not in ('none', 'width', 'day', 'month', 'year'):
+        raise ValueError('平均方法が不正です。')
+    axis = displayed_ndim-1
+    x = np.asarray(coords[axis], dtype=float)
+    tick_labels = None
+    if grouping == 'none':
+        mean, stats = sample_statistics(data, tuple(range(displayed_ndim, data.ndim)))
+        return mean, stats, coords, tick_labels
+    if grouping == 'width':
+        width = float(options.get('binWidth', 1))
+        origin = float(options.get('binOrigin', 0))
+        if not np.isfinite([width, origin]).all() or width <= 0:
+            raise ValueError('平均幅は正の有限数、起点は有限数にしてください。')
+        keys = np.floor((x-origin)/width)
+        if not np.isfinite(keys).all():
+            raise ValueError('平均幅が小さすぎます。')
+    else:
+        from netCDF4 import num2date
+        if coord_var is None or 'since' not in str(getattr(coord_var, 'units', '')):
+            raise ValueError('日・月・年平均には CF 時間単位（days since ... 等）の1次元座標が必要です。')
+        dates = num2date(x, coord_var.units, calendar=getattr(coord_var, 'calendar', 'standard'))
+        keys = np.array([(d.year*10000+d.month*100+d.day) if grouping == 'day' else
+                         (d.year*100+d.month) if grouping == 'month' else d.year for d in dates])
+    unique = np.unique(keys)
+    if len(unique) > 4096:
+        raise ValueError('平均後の区間数は4096以下にしてください。')
+    means, stats_by_group, representatives, tick_labels = [], [], [], []
+    for key in unique:
+        selected = np.flatnonzero(keys == key)
+        block = np.take(data, selected, axis=axis)
+        mean, stats = sample_statistics(block, tuple(range(axis, data.ndim)))
+        means.append(mean)
+        stats_by_group.append(stats)
+        representatives.append(float(x[selected].mean()))
+        if grouping in ('day', 'month', 'year'):
+            d = dates[selected[0]]
+            tick_labels.append(f'{d.year:04d}' + (f'-{d.month:02d}' if grouping != 'year' else '') +
+                               (f'-{d.day:02d}' if grouping == 'day' else ''))
+    means = np.ma.stack(means, axis=axis)
+    stats = {name: np.ma.stack([s[name] for s in stats_by_group], axis=axis)
+             for name in ('count', 'std', 'sem', 'ci95')}
+    coords[axis] = np.array(representatives)
+    return means, stats, coords, tick_labels or None
+
+
+def geographic_plot(path, name, indices, options):
+    """Horizontal maps from regular/curvilinear grids or scattered observations."""
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    import matplotlib.tri as mtri
+    with Dataset(path) as ds:
+        var = ds.variables[name]
+        axes = options.get('axes', list(range(max(0,var.ndim-2),var.ndim)))
+        mean_axes = options.get('meanAxes', [])
+        if (not 1 <= len(axes) <= 2 or len(set(axes+mean_axes)) != len(axes+mean_axes)
+                or any(type(a) is not int or not 0 <= a < var.ndim for a in axes+mean_axes)):
+            raise ValueError('描画軸と平均次元が不正です。')
+        fixed = [a for a in range(var.ndim) if a not in axes+mean_axes]
+        indices = fixed_indices(ds,var,axes+mean_axes,indices,options.get('fixedValues',{}))
+        if len(indices)!=len(fixed) or any(type(i) is not int or not 0<=i<var.shape[a] for a,i in zip(fixed,indices)):
+            raise ValueError('固定次元のインデックスが範囲外です。')
+        selection = [None]*var.ndim
+        strides = [1 if mean_axes else max(1,(var.shape[a]+(5000 if len(axes)==1 else 256)-1)//(5000 if len(axes)==1 else 256)) for a in axes]
+        for a,i in zip(fixed,indices): selection[a]=i
+        for a,stride in zip(axes,strides): selection[a]=slice(None,None,stride)
+        for a in mean_axes: selection[a]=slice(None)
+        cells=int(np.prod([var.shape[a] if a in mean_axes else len(range(0,var.shape[a],strides[axes.index(a)])) if a in axes else 1 for a in range(var.ndim)],dtype=object))
+        if cells>2000000: raise ValueError('平均対象は200万点以内にしてください。')
+        remaining=sorted(axes+mean_axes)
+        data=np.ma.masked_invalid(np.ma.asarray(var[tuple(selection)],dtype=float)).transpose([remaining.index(a) for a in axes+mean_axes])
+        if mean_axes: data=data.mean(axis=tuple(range(len(axes),data.ndim)))
+        names=options['geoCoordinates']
+        coords=[]
+        for key in ('latitude','longitude'):
+            c=ds.variables[names[key]]
+            if not np.issubdtype(c.dtype,np.number) or not set(c.dimensions).issubset(var.dimensions):
+                raise ValueError('緯度・経度は対象変数と次元を共有する数値変数を選択してください。')
+            caxes=[var.dimensions.index(d) for d in c.dimensions]
+            if any(a in mean_axes for a in caxes):
+                raise ValueError('平均次元で変化する座標には対応していません。座標の次元を固定してください。')
+            values=np.ma.asarray(c[tuple(selection[a] for a in caxes)] if caxes else c[...],dtype=float)
+            kept=[a for a in caxes if a in axes]
+            ordering=sorted(range(len(kept)),key=lambda i:axes.index(kept[i]))
+            values=values.transpose(ordering)
+            layout=[data.shape[i] if a in kept else 1 for i,a in enumerate(axes)]
+            coords.append(np.ma.array(np.broadcast_to(np.ma.getdata(values.reshape(layout)),data.shape),mask=np.broadcast_to(np.ma.getmaskarray(values.reshape(layout)),data.shape)))
+        lat,lon=coords
+        coord_valid=~(np.ma.getmaskarray(lat)|np.ma.getmaskarray(lon)) & np.isfinite(np.ma.getdata(lat)) & np.isfinite(np.ma.getdata(lon))
+        valid=coord_valid & ~np.ma.getmaskarray(data) & np.isfinite(np.ma.getdata(data))
+        if not valid.any(): raise ValueError('水平図に使える緯度・経度・値がありません。')
+        low=float(options.get('vmin') if options.get('vmin') is not None else data[valid].min())
+        high=float(options.get('vmax') if options.get('vmax') is not None else data[valid].max())
+        if low==high and options.get('vmin') is None and options.get('vmax') is None: low,high=low-0.5,high+0.5
+        if not np.isfinite([low,high]).all() or low>=high: raise ValueError('表示範囲が不正です。')
+        interval=options.get('interval')
+        if interval is None: levels=np.linspace(low,high,17)
+        else:
+            interval=float(interval)
+            if not np.isfinite(interval) or interval<=0 or (high-low)/interval>255: raise ValueError('コンター間隔は正数、区間数は255以下にしてください。')
+            levels=np.append(np.arange(low,high,interval),high)
+        cmap=options.get('cmap','viridis')
+        if cmap not in COLORMAPS: raise ValueError('配色が不正です。')
+        if options.get('polar'): raise ValueError('緯度経度の水平図と極座標は同時に選択できません。')
+        fig,ax=plt.subplots(figsize=(8,5),constrained_layout=True)
+        geometry='curvilinear/grid'
+        try:
+            if data.ndim==2 and min(data.shape)>=2 and coord_valid.all():
+                contour=ax.contourf(lon,lat,data,levels=levels,cmap=cmap,extend='both')
+                if options.get('contourLines'):ax.contour(lon,lat,data,levels=levels,colors='black',linewidths=0.4)
+            else:
+                geometry='scattered'
+                xy=np.column_stack([np.asarray(lon)[valid],np.asarray(lat)[valid]])
+                xy,inverse=np.unique(xy,axis=0,return_inverse=True)
+                z=np.bincount(inverse,weights=np.asarray(data)[valid])/np.bincount(inverse)
+                if len(xy)<3 or np.linalg.matrix_rank(xy-xy[0])<2:
+                    geometry='points (no contour)'
+                    contour=ax.scatter(xy[:,0],xy[:,1],c=z,cmap=cmap,vmin=low,vmax=high)
+                else:
+                    tri=mtri.Triangulation(xy[:,0],xy[:,1])
+                    contour=ax.tricontourf(tri,z,levels=levels,cmap=cmap,extend='both')
+                    if options.get('contourLines'):ax.tricontour(tri,z,levels=levels,colors='black',linewidths=0.4)
+            fig.colorbar(contour,ax=ax,label=getattr(var,'units',''))
+            ax.set(xlabel=names['longitude'],ylabel=names['latitude'],title=name+(' (mean)' if mean_axes else ''))
+            out=io.BytesIO();fig.savefig(out,format='png',dpi=120)
+            return {'image':base64.b64encode(out.getvalue()).decode(),'shape':list(data.shape),'strides':strides,'mode':'horizontal',
+                    'axes':[names['latitude'],names['longitude']],'geometry':geometry,'meanAxes':[var.dimensions[a] for a in mean_axes],
+                    'group':'none','levels':levels.tolist(),'indices':indices,'polar':False}
+        finally:plt.close(fig)
+
+
 def plot(path, name, indices, options=None):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     options = options or {}
+    if options.get('mode', 'horizontal') == 'horizontal' and options.get('geoCoordinates'):
+        if options.get('group','none') != 'none':
+            raise ValueError('緯度経度の水平図では軸の区間平均を選択できません。次元平均は利用できます。')
+        return geographic_plot(path,name,indices,options)
     mode = options.get('mode', 'horizontal')
     if mode not in ('horizontal', 'line', 'profile'):
         raise ValueError('描画形式が不正です。')
@@ -73,21 +228,30 @@ def plot(path, name, indices, options=None):
         if (len(axes) != count or any(type(a) is not int or a < 0 or a >= var.ndim for a in axes)
                 or len(set(axes)) != count):
             raise ValueError('異なる有効な描画軸を選択してください。')
-        fixed = [i for i in range(var.ndim) if i not in axes]
-        indices = fixed_indices(ds, var, axes, indices, options.get('fixedValues', {}))
+        mean_axes = options.get('meanAxes', [])
+        if (not isinstance(mean_axes, list) or any(type(a) is not int or a < 0 or a >= var.ndim or a in axes for a in mean_axes) or len(set(mean_axes)) != len(mean_axes)):
+            raise ValueError('平均する次元は描画軸以外から選択してください。')
+        averaging = bool(mean_axes) or options.get('group', 'none') != 'none'
+        fixed = [i for i in range(var.ndim) if i not in axes+mean_axes]
+        indices = fixed_indices(ds, var, axes+mean_axes, indices, options.get('fixedValues', {}))
         if len(indices) != len(fixed) or any(type(i) is not int or i < 0 or i >= var.shape[a] for a, i in zip(fixed, indices)):
             raise ValueError('固定次元のインデックスが範囲外です。')
         limit = 4096 if mode in ('line', 'profile') else MAX_GRID
-        strides = [max(1, (var.shape[a]+limit-1)//limit) for a in axes]
+        strides = [1 if averaging else max(1, (var.shape[a]+limit-1)//limit) for a in axes]
         selection = [None]*var.ndim
         for a, i in zip(fixed, indices):
             selection[a] = i
         for a, stride in zip(axes, strides):
             selection[a] = slice(None, None, stride)
+        for a in mean_axes:
+            selection[a] = slice(None)
+        read_size = int(np.prod([var.shape[a] if a in mean_axes else (var.shape[a]+strides[axes.index(a)]-1)//strides[axes.index(a)] if a in axes else 1 for a in range(var.ndim)], dtype=object))
+        if read_size > 2000000:
+            raise ValueError('平均処理の対象は200万点以内にしてください。他の次元を固定して対象を減らしてください。')
         data = np.ma.masked_invalid(np.ma.asarray(var[tuple(selection)], dtype=float))
-        remaining = sorted(axes)
-        data = data.transpose([remaining.index(a) for a in axes])
-        if min(data.shape) < 2 or data.count() == 0:
+        remaining = sorted(axes+mean_axes)
+        data = data.transpose([remaining.index(a) for a in axes+mean_axes])
+        if any(n == 0 for n in data.shape) or data.count() == 0:
             raise ValueError('各描画軸に2点以上と有効値が必要です。')
         coords, labels = [], []
         for a, stride in zip(axes, strides):
@@ -102,6 +266,28 @@ def plot(path, name, indices, options=None):
             else:
                 coords.append(np.arange(0, var.shape[a], stride))
                 labels.append(dim+' (index)')
+        axis_coord = ds.variables.get(var.dimensions[axes[-1]])
+        if axis_coord is not None and axis_coord.dimensions != (var.dimensions[axes[-1]],):
+            axis_coord = None
+        data, statistics, coords, tick_labels = aggregate(data, coords, axis_coord, options, len(axes))
+        if mode == 'horizontal' and min(data.shape) < 2:
+            raise ValueError('コンター図には平均後の各軸に2点以上必要です。')
+        if data.count() == 0:
+            raise ValueError('平均後に有効なデータがありません。')
+        polar = bool(options.get('polar', False))
+        if polar:
+            if mode == 'profile':
+                raise ValueError('極座標は折れ線または2次元図で選択してください。')
+            angle_unit = options.get('angleUnit', 'degrees')
+            if angle_unit not in ('degrees', 'radians'):
+                raise ValueError('角度の単位が不正です。')
+            coords[-1] = np.deg2rad(coords[-1]) if angle_unit == 'degrees' else coords[-1]
+            radial = coords[0] if mode == 'horizontal' else data
+            if np.ma.min(radial) < 0:
+                raise ValueError('極座標の半径には0以上の値が必要です。')
+        error_kind = options.get('errorBars', 'none')
+        if error_kind not in ('none', 'std', 'sem', 'ci95'):
+            raise ValueError('エラーバーの種類が不正です。')
         levels = None
         if mode == 'horizontal':
             low = float(options.get('vmin') if options.get('vmin') is not None else data.min())
@@ -119,7 +305,7 @@ def plot(path, name, indices, options=None):
                     raise ValueError('コンター間隔は正数、区間数は255以下にしてください。')
                 levels = np.arange(low, high, interval)
                 levels = np.append(levels, high)
-        fig, ax = plt.subplots(figsize=(8, 5), constrained_layout=True)
+        fig, ax = plt.subplots(figsize=(8, 5), constrained_layout=True, subplot_kw={'projection':'polar'} if polar else {})
         try:
             if mode in ('line', 'profile'):
                 color = options.get('lineColor', '#1f77b4')
@@ -127,15 +313,31 @@ def plot(path, name, indices, options=None):
                 if not matplotlib.colors.is_color_like(color) or not np.isfinite(width) or not 0 < width <= 10:
                     raise ValueError('線の色または太さが不正です。')
                 if mode == 'profile':
-                    ax.plot(data, coords[0], color=color, linewidth=width)
+                    ax.plot(data, coords[0], color=color, linewidth=width, marker='.' if data.size == 1 else None)
+                    if options.get('showCI', False):
+                        ax.fill_betweenx(coords[0], data-statistics['ci95'], data+statistics['ci95'], color=color, alpha=0.2, label='95% CI')
+                    if error_kind != 'none':
+                        ax.errorbar(data, coords[0], xerr=statistics[error_kind], fmt='none', ecolor=color, capsize=3)
                     ax.set(ylabel=labels[0], xlabel=name+' ('+getattr(var, 'units', '')+')')
                     coord = ds.variables.get(var.dimensions[axes[0]])
                     if coord is not None and getattr(coord, 'positive', '').lower() == 'down':
                         ax.invert_yaxis()
                 else:
-                    ax.plot(coords[0], data, color=color, linewidth=width)
+                    ax.plot(coords[0], data, color=color, linewidth=width, marker='.' if data.size == 1 else None)
+                    if options.get('showCI', False):
+                        ax.fill_between(coords[0], data-statistics['ci95'], data+statistics['ci95'], color=color, alpha=0.2, label='95% CI')
+                    if error_kind != 'none':
+                        ax.errorbar(coords[0], data, yerr=statistics[error_kind], fmt='none', ecolor=color, capsize=3)
                     ax.set(xlabel=labels[0], ylabel=name+' ('+getattr(var, 'units', '')+')')
+                if options.get('showCI', False):
+                    ax.legend()
                 ax.grid(alpha=0.3)
+                if tick_labels and not polar:
+                    shown = np.linspace(0, len(tick_labels)-1, min(8,len(tick_labels)), dtype=int)
+                    if mode == 'profile':
+                        ax.set_yticks(coords[0][shown], [tick_labels[i] for i in shown])
+                    else:
+                        ax.set_xticks(coords[0][shown], [tick_labels[i] for i in shown], rotation=30, ha='right')
             else:
                 contour = ax.contourf(coords[1], coords[0], data, levels=levels, cmap=cmap, extend='both')
                 if options.get('contourLines', False):
@@ -145,12 +347,16 @@ def plot(path, name, indices, options=None):
                 ycoord = ds.variables.get(var.dimensions[axes[0]])
                 if ycoord is not None and getattr(ycoord, 'positive', '').lower() == 'down':
                     ax.invert_yaxis()
-            ax.set_title(name + (f' {indices}' if indices else ''))
+            ax.set_title(name + (' (mean)' if averaging else '') + (f' {indices}' if indices else ''))
             out = io.BytesIO()
             fig.savefig(out, format='png', dpi=120)
             return {'image': base64.b64encode(out.getvalue()).decode(), 'shape': list(data.shape),
                     'strides': strides, 'mode': mode, 'levels': levels.tolist() if levels is not None else None,
-                    'axes': [var.dimensions[a] for a in axes], 'indices': indices}
+                    'axes': [var.dimensions[a] for a in axes], 'indices': indices,
+                    'meanAxes': [var.dimensions[a] for a in mean_axes], 'group': options.get('group', 'none'),
+                    'polar': polar, 'values': data.tolist() if data.size <= 4096 else None,
+                    'statistics': {k: np.ma.asarray(v).tolist() for k,v in statistics.items()} if data.size <= 4096 else None,
+                    'tickLabels': tick_labels, 'sampleCountRange': [int(np.min(statistics['count'])),int(np.max(statistics['count']))]}
         finally:
             plt.close(fig)
 

@@ -2,7 +2,7 @@
   "name": "netcdf-viewer",
   "displayName": "NetCDF Viewer",
   "description": "Inspect NetCDF metadata and coordinate values and draw contour plots inside VS Code.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "netcdf-tools",
   "engines": {
     "vscode": "^1.90.0"
