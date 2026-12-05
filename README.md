@@ -1,8 +1,8 @@
 # Scientific Data Explorer
 
-NetCDF・CSV・Excel を VS Code 内で確認・可視化する拡張機能です。以前の名称は NetCDF Viewer。表示名を変更していますが、拡張機能 ID と `netcdf.pythonPath` は互換性のため維持しているので、既存環境を更新できます。
+NetCDF・NPZ・CSV・Excel・Parquet を VS Code 内で確認・可視化する拡張機能です。以前の名称は NetCDF Viewer。表示名を変更していますが、拡張機能 ID と `netcdf.pythonPath` は互換性のため維持しているので、既存環境を更新できます。
 
-[インストール用 VSIX（0.8.0）](./scientific-data-explorer-0.8.0.vsix)
+[インストール用 VSIX（0.9.0）](./scientific-data-explorer-0.9.0.vsix)
 
 ![概要画面](docs/ui-overview.png)
 
@@ -14,14 +14,14 @@ Python 3.10以上が必要です。WSL の場合は WSL のターミナルで実
 
 ```sh
 python3 -m venv ~/netcdf-venv
-~/netcdf-venv/bin/python -m pip install netCDF4 numpy matplotlib scipy openpyxl
+~/netcdf-venv/bin/python -m pip install netCDF4 numpy matplotlib scipy openpyxl pyarrow
 ```
 
 設定 **Netcdf: Python Path**（`netcdf.pythonPath`）に、この Python の絶対パスを設定します。WSL / Remote ではリモート側の設定を使います。クラウド専用の `/workspace/...` は自分の PC のパスに置き換えてください。
 
 ## 基本の流れ
 
-1. `.nc` / `.nc4` / `.cdf` / `.csv` / `.xlsx` を開くと、自動で専用エディターが起動します。既定を別のエディターにしている場合は「エディターを再度開く」→ **Scientific Data Explorer**。コマンド **Scientific Data Explorer: ファイルを表示** からも選択できます。
+1. `.nc` / `.nc4` / `.cdf` / `.npz` / `.csv` / `.xlsx` / `.parquet` を開くと、自動で専用エディターが起動します。既定を別のエディターにしている場合は「エディターを再度開く」→ **Scientific Data Explorer**。コマンド **Scientific Data Explorer: ファイルを表示** からも選択できます。
 2. 左の変数・列エクスプローラーで、名前・単位・説明を検索。概要では型・次元・属性、座標や列の先頭100件を表で確認できます。
 3. 「グラフ」では自動設定を使うか、時系列・鉛直プロファイル・水平図のクイック設定を選択。詳細設定は必要なときに開きます。
 4. 「抽出・CSV」で出力変数をチェックし、ID・緯度などの条件を指定。結果をCSV保存できます。
@@ -197,3 +197,42 @@ NetCDF の I/O は既に C の NetCDF/HDF5 ライブラリが担当していま�
 メタデータが表示されるまでの時間や1秒の設定時間は初回描画時間に含めていません。ファイルを開いてから画像が出るまでの全体がこの倍率になるという意味ではありません。初回のディスク読み取り・圧縮データの展開そのものは必要で、実データの形状・圧縮・保存場所によって効果は変わります。既存のファイルサイズ・セル数・平均処理の上限は変更していません。
 
 詳細は [測定値](docs/performance-0.8.0.json)。再計測は `NETCDF_TEST_PYTHON=... node test/benchmark_worker.cjs <0.7.0のbackend.py>`。比較用ソースには0.7.0の csv_source.py・table_source.py・calculations.py も同じフォルダーに置きます。
+
+## 0.9.0: Parquet・NPZ・NetCDF 保存
+
+### Parquet の表示・編集・計算・保存
+
+`.parquet` を開くと、CSV・Excel と同じ画面で列の確認、グラフ、水平図、条件抽出・ユニーク抽出、セル編集、計算式を使えます。読み取りは Apache Arrow / Parquet の C++ 実装を利用します。設定済みの Python に `pyarrow` を追加してください。
+
+```sh
+~/netcdf-venv/bin/python -m pip install pyarrow
+```
+
+「データ編集・計算」の **名前を付けて保存** で `.parquet` に書き戻せます。編集なしでも保存・変換が可能です。保存先選択までは元ファイルを変更せず、「保存せず使う」「変更を破棄」も使えます。未編集列の Arrow 型・スキーマメタデータを維持し、既存列への手動入力は元の型に変換できる値だけを受け付けます。計算式で作成・更新した列はfloat64です。空欄への編集はnullになります。
+
+数値・文字列・真偽値・日時・日付・Decimal・辞書型の基本列を対象とします。リスト・構造体・バイナリ列やフォルダー形式の partitioned dataset は未対応です。最大256列・200万セル、ファイルと展開後データはそれぞれ256 MiB以内。Decimalは可視化・計算時にfloat64へ変換しますが、未編集のParquet列を書き戻す場合の値は元の型を保ちます。
+
+### NPZ の水平図・断面図
+
+`.npz` の配列を変数として表示し、コンター・pcolormesh・折れ線・断面・プロファイル・ヒストグラム・箱ひげ図・条件抽出を利用できます。例えば次のファイルでは temperature の次元を time / lat / lon と推定します。
+
+```python
+np.savez_compressed("ocean.npz", time=time, lat=latitude,
+                    lon=longitude, temperature=temperature)
+```
+
+1次元の lat / lon、2次元の latitude / longitude を持つ格子にも対応。1次元配列のみで緯度・経度の長さが同じ場合は点列として扱います。座標がなければ配列ごとの axis0 / axis1 などのインデックスで表示します。
+
+NPZ 自体には次元名・単位の標準情報がないため、名称とサイズから推定します。長さが一致する座標が複数ある場合は誤推定の可能性があるので、表示された次元と描画軸を確認してください。次元推定の説明は属性にも表示します。NPZ の直接セル編集・計算式は今回の対象外です。
+
+pickle を使わず読み取れる数値・文字列配列が対象です。object配列、構造体、複素数、NPYヘッダーv3は未対応。展開後の合計256 MiB以内。ファイルは読み取り専用で扱います。
+
+### NetCDF に保存
+
+- CSV・Excel・Parquet は「データ編集・計算」→ **名前を付けて保存** → ファイル形式 **NetCDF** を選択し、`.nc` に保存できます。編集・計算した値も対象になります。表の行を共通の1次元として NetCDF-4 に書き出します。
+- NPZ はヘッダーの **NetCDF で保存** から、推定した次元・配列を NetCDF-4 に書き出せます。
+- 既存のNetCDFにも同じボタンを表示し、元の次元・属性・グループを保持したファイルコピーを保存します。既存NetCDFの配列を直接編集する機能は含みません。
+
+整数の欠損は補助の `__valid` 変数と `validity_variable` 属性で区別し、本アプリで再度開くと欠損を復元します。真偽値は0/1、文字列の欠損は `_FillValue` で表します。Parquet の日時は CF の日単位で書き出し、元の整数時刻は `__ticks` 補助変数にも残します。Decimalはfloat64、非有限の数値は欠損として扱います。
+
+NetCDF変数名に適さない記号は `_` に置き換え、元名を変数属性 `sde_original_name` とファイル属性 `scientific_data_explorer_names` に記録します。保存中に元ファイルが変化した場合は中止し、完成した一時ファイルだけを保存先へ置き換えます。

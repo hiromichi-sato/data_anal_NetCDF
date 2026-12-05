@@ -7,17 +7,21 @@ import numpy as np
 from netCDF4 import Dataset as NetCDFDataset
 from csv_source import CSVDataset
 import read_cache
-from table_source import ExcelDataset, table_page, save_table, derived_table
+from parquet_source import ParquetDataset
+from npz_source import NPZDataset
+from table_source import ExcelDataset, table_page, save_table, derived_table, export_netcdf
 SOURCE_SHEET = None
 SOURCE_EDITS = []
 SOURCE_COMMANDS = []
 
 
 def Dataset(path):
-    if (SOURCE_EDITS or SOURCE_COMMANDS) and str(path).lower().endswith(('.csv','.xlsx')):
+    if (SOURCE_EDITS or SOURCE_COMMANDS) and str(path).lower().endswith(('.csv','.xlsx','.parquet')):
         import hashlib
         variant=hashlib.sha256(json.dumps([SOURCE_EDITS,SOURCE_COMMANDS],sort_keys=True).encode()).hexdigest()
         return read_cache.table(path,SOURCE_SHEET,lambda:derived_table(path,SOURCE_SHEET,SOURCE_EDITS,SOURCE_COMMANDS),variant)
+    if str(path).lower().endswith('.npz'):return read_cache.Dataset(NPZDataset(path),path)
+    if str(path).lower().endswith('.parquet'):return read_cache.table(path,None,lambda:ParquetDataset(path))
     if str(path).lower().endswith(".xlsx"):return read_cache.table(path,SOURCE_SHEET,lambda:ExcelDataset(path,SOURCE_SHEET))
     return read_cache.table(path,None,lambda:CSVDataset(path)) if str(path).lower().endswith(".csv") else read_cache.Dataset(NetCDFDataset(path),path)
 
@@ -37,7 +41,7 @@ def scalar(value):
 
 def inspect(path):
     with Dataset(path) as ds:
-        lines = ['netcdf ' + path.rsplit('/', 1)[-1] + ' {', 'dimensions:']
+        lines = [('table ' if ds.data_model in ('CSV','XLSX','PARQUET') else 'npz ' if ds.data_model=='NPZ' else 'netcdf ') + path.rsplit('/', 1)[-1] + ' {', 'dimensions:']
         for name, dim in ds.dimensions.items():
             lines.append(f'    {name} = {len(dim)}' + (' // UNLIMITED' if dim.isunlimited() else '') + ' ;')
         lines.append('variables:')
@@ -53,7 +57,7 @@ def inspect(path):
                 'description': str(getattr(var, 'long_name', getattr(var, 'standard_name', ''))),
                 'attributes': [{'name': attr, 'value': str(scalar(var.getncattr(attr)))[:2000],
                                 'truncated': len(str(scalar(var.getncattr(attr)))) > 2000} for attr in var.ncattrs()],
-                'preview': np.ma.asarray(var[:100]).tolist() if ds.data_model in ('CSV','XLSX') else None,
+                'preview': np.ma.asarray(var[:100]).tolist() if ds.data_model in ('CSV','XLSX','PARQUET') else None,
                 'numeric': bool(np.issubdtype(var.dtype,np.number)),
                 'plottable': bool(var.ndim >= 1 and np.issubdtype(var.dtype, np.number) and all(var.shape))})
             if var.ndim >= 1 and np.issubdtype(var.dtype, np.number) and all(var.shape):
@@ -611,13 +615,17 @@ def extract(path, names, filters, unique=False):
         dims = []
         for name in used:
             var = ds.variables[name]
-            if not np.issubdtype(var.dtype, np.number) and np.dtype(var.dtype).kind not in ('U','S','O'):
+            if not np.issubdtype(var.dtype, np.number) and np.dtype(var.dtype).kind not in ('U','S','O','b'):
                 raise ValueError('数値または文字列変数のみ抽出できます。')
             for dim in var.dimensions:
                 if dim not in dims:
                     dims.append(dim)
         def predicate(data, mask, condition):
             operation = condition.get('op', 'eq')
+            if np.issubdtype(data.dtype,np.bool_):
+                value=str(condition['value']).lower()
+                if operation!='eq' or value not in ('true','false','1','0'):raise ValueError('真偽値は true / false の一致条件を指定してください。')
+                return (data==(value in ('true','1'))) & ~mask
             if not np.issubdtype(data.dtype,np.number):
                 if operation != 'eq' or float(condition.get('tolerance',0)) != 0:
                     raise ValueError('文字列の条件には許容誤差0の一致を指定してください。')
@@ -748,7 +756,9 @@ def handle(request):
     SOURCE_EDITS=request.get('edits',[])
     SOURCE_COMMANDS=request.get('commands',[])
     try:
-        if request['action'] == 'tablePage':
+        if request['action'] == 'exportNetCDF':
+            result=export_netcdf(request['path'],request['target'])
+        elif request['action'] == 'tablePage':
             result=table_page(request['path'],SOURCE_SHEET,request.get('offset',0),request.get('edits'),request.get('commands'))
         elif request['action'] == 'saveTable':
             result=save_table(request['path'],request['target'],SOURCE_SHEET,request['version'],request.get('edits',[]),request.get('commands'))

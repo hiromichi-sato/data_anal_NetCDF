@@ -1,18 +1,21 @@
 const {chromium}=require('playwright');const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),assert=require('node:assert/strict');const {spawnSync}=require('node:child_process');
 const python=process.env.NETCDF_TEST_PYTHON||'python3',directory=fs.mkdtempSync(path.join(os.tmpdir(),'science-tables-'));
-const csv=path.join(directory,'observations.csv'),excel=path.join(directory,'observations.xlsx');
+const csv=path.join(directory,'observations.csv'),excel=path.join(directory,'observations.xlsx'),parquet=path.join(directory,'observations.parquet');
 fs.writeFileSync(csv,'ID,time,lat,lon,temperature,u,v\nA,2001-01-01,30,140,273,3,4\nB,2001-01-15,30,141,275,0,2\nC,2001-02-01,31,140,277,5,12\nD,2001-02-15,31,141,279,8,15\n');
 const create=spawnSync(python,['-c',`import csv
 from openpyxl import Workbook
 book=Workbook();book.active.title='Ocean'
 with open(${JSON.stringify(csv)}) as f:
  for row in csv.reader(f):book.active.append(row)
+import pyarrow.csv as acsv
+import pyarrow.parquet as pq
+pq.write_table(acsv.read_csv(${JSON.stringify(csv)}),${JSON.stringify(parquet)})
 book.create_sheet('Other').append(['value']);book['Other'].append([42]);book.save(${JSON.stringify(excel)})
 `],{encoding:'utf8'});assert.equal(create.status,0,create.stderr);
 let browser;
 (async()=>{
  browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||'/usr/bin/chromium',args:['--no-sandbox'],headless:true});
- for(const source of [csv,excel]){
+ for(const source of [csv,excel,parquet]){
   const original=fs.readFileSync(source),page=await browser.newPage({viewport:{width:1440,height:1000}}),errors=[];
   page.on('pageerror',e=>errors.push(e.message));let sessionEdits=[],sessionCommands=[],sheet=null;
   await page.exposeFunction('__postMessage',async m=>{

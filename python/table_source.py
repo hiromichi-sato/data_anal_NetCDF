@@ -59,6 +59,9 @@ class ExcelDataset(CSVDataset):
 
 
 def table_rows(path,sheet=None):
+    if str(path).lower().endswith('.parquet'):
+        from parquet_source import parquet_rows
+        return parquet_rows(path)
     if str(path).lower().endswith('.xlsx'):
         rows,names,active=workbook_sheet(path,sheet)
         return rows,{'sheets':names,'sheet':active}
@@ -102,16 +105,22 @@ def apply_edits(rows,edits):
 def save_table(path,target,sheet,expected_version,edits,commands=None):
     if version(path)!=expected_version:raise ValueError('元ファイルが変更されています。開き直してから編集してください。')
     suffix=Path(path).suffix.lower()
-    if suffix not in ('.csv','.xlsx') or Path(target).suffix.lower()!=suffix:raise ValueError('元ファイルと同じ拡張子で保存してください。')
+    destination=Path(target).suffix.lower()
+    if suffix not in ('.csv','.xlsx','.parquet') or destination not in (suffix,'.nc'):raise ValueError('元と同じ形式、または NetCDF（.nc）で保存してください。')
     rows,info=table_rows(path,sheet)
     apply_edits(rows,edits)
     from calculations import calculate_rows
     rows,assigned=calculate_rows(rows,commands or [])
     workbook=None
-    descriptor,temporary=tempfile.mkstemp(prefix='.data-explorer-',suffix=suffix,dir=str(Path(target).parent))
+    descriptor,temporary=tempfile.mkstemp(prefix='.data-explorer-',suffix=destination,dir=str(Path(target).parent))
     os.close(descriptor)
     try:
-        if suffix=='.csv':
+        if destination=='.nc':
+            save_netcdf_table(path,temporary,rows,edits,assigned)
+        elif suffix=='.parquet':
+            from parquet_source import save_parquet
+            save_parquet(path,temporary,rows,edits,assigned)
+        elif suffix=='.csv':
             with open(temporary,'w',encoding=info['encoding'],newline='') as stream:csv.writer(stream,delimiter=info['delimiter']).writerows(rows)
         else:
             from openpyxl import load_workbook
@@ -144,9 +153,112 @@ def derived_table(path,sheet,edits,commands):
     apply_edits(rows,edits)
     from calculations import calculate_rows
     rows,assigned=calculate_rows(rows,commands)
-    data=CSVDataset.__new__(CSVDataset)
-    data._initialize(rows[0],[list(column) for column in zip(*rows[1:])],info.get('encoding','Excel XML'),info.get('delimiter',','))
-    data.data_model='XLSX' if str(path).lower().endswith('.xlsx') else 'CSV'
+    if str(path).lower().endswith('.parquet'):
+        from parquet_source import ParquetDataset,updated_parquet
+        data=ParquetDataset(path,updated_parquet(path,rows,edits,assigned))
+    else:
+        data=CSVDataset.__new__(CSVDataset)
+        data._initialize(rows[0],[list(column) for column in zip(*rows[1:])],info.get('encoding','Excel XML'),info.get('delimiter',','))
+    data.data_model='PARQUET' if str(path).lower().endswith('.parquet') else 'XLSX' if str(path).lower().endswith('.xlsx') else 'CSV'
     data.sheets=info.get('sheets',[]);data.sheet=info.get('sheet')
     data.attributes.update(session='In-memory edits and calculations; source file unchanged',calculated_columns=', '.join(assigned),edited_cells=len(edits))
     return data
+
+
+def save_netcdf_table(source,target,rows,edits,assigned):
+    import numpy as np
+    from netCDF4 import Dataset
+    if str(source).lower().endswith('.parquet'):
+        from parquet_source import ParquetDataset,updated_parquet
+        import pyarrow as pa
+        from csv_source import Column
+        arrow=updated_parquet(source,rows,edits,assigned)
+        data=ParquetDataset(source,arrow)
+        # Keep original timestamp ticks as well as the interoperable CF time column.
+        for field in arrow.schema:
+            if pa.types.is_timestamp(field.type):
+                name=field.name+'__ticks'
+                while name in data.variables:name+='_'
+                column=arrow[field.name].combine_chunks()
+                ticks=column.cast(pa.int64()).fill_null(0).to_numpy(zero_copy_only=False)
+                mask=column.is_null().to_numpy(zero_copy_only=False)
+                data.variables[name]=Column(np.ma.array(ticks,mask=mask),next(iter(data.dimensions)),{'units':field.type.unit,'epoch':'1970-01-01T00:00:00Z','timezone':field.type.tz or 'unspecified','source_column':field.name})
+                data.variables[field.name].attributes['source_integer_ticks_variable']=name
+    else:
+        data=CSVDataset.__new__(CSVDataset)
+        data._initialize(rows[0],[list(column) for column in zip(*rows[1:])],'table',',')
+    write_dataset_netcdf(data,target)
+
+
+def write_dataset_netcdf(data,target):
+    import json
+    import numpy as np
+    from netCDF4 import Dataset
+    def safe_names(names):
+        result={};used=set()
+        for name in names:
+            base=re.sub(r'[^\w]','_',name) or 'value'
+            if base[0].isdigit():base='v_'+base
+            candidate=base;number=1
+            while candidate in used:candidate=base+'_'+str(number);number+=1
+            result[name]=candidate;used.add(candidate)
+        return result
+    dimension_names=safe_names(data.dimensions)
+    variable_names=safe_names(data.variables)
+    with Dataset(target,'w',format='NETCDF4') as out:
+        out.scientific_data_explorer_names=json.dumps({'dimensions':dimension_names,'variables':variable_names},ensure_ascii=False)
+        for name,dim in data.dimensions.items():out.createDimension(dimension_names[name],len(dim))
+        out.source_format=data.data_model
+        out.history='Exported by Scientific Data Explorer'
+        for original,var in data.variables.items():
+            name=variable_names[original]
+            dimensions=tuple(dimension_names[d] for d in var.dimensions)
+            array=np.ma.asarray(var[:]);mask=np.ma.getmaskarray(array)
+            numeric=np.issubdtype(var.dtype,np.number)
+            if numeric:
+                dtype=var.dtype
+                if np.issubdtype(dtype,np.integer):
+                    # An explicit mask avoids sacrificing a valid integer as a fill value.
+                    column=out.createVariable(name,dtype,dimensions,zlib=True)
+                    column.set_auto_mask(False);column[:]=np.ma.getdata(array)
+                    maskname=name+'__valid'
+                    while maskname in variable_names.values() or maskname in out.variables:maskname+='_'
+                    out.createVariable(maskname,'i1',dimensions,zlib=True)[:]=(~mask).astype('i1')
+                    column.validity_variable=maskname
+                else:
+                    column=out.createVariable(name,dtype,dimensions,fill_value=np.nan,zlib=True)
+                    column[:]=array
+            elif np.issubdtype(var.dtype,np.bool_):
+                column=out.createVariable(name,'i1',dimensions,fill_value=-1,zlib=True)
+                column[:]=np.ma.array(np.ma.getdata(array).astype('i1'),mask=mask);column.original_type='boolean'
+            else:
+                values=np.ma.getdata(array).astype(str)
+                sentinel='__MISSING__'
+                while np.any(values==sentinel):sentinel+='_'
+                column=out.createVariable(name,str,dimensions,fill_value=sentinel)
+                column[:]=np.where(mask,sentinel,values).astype(object)
+            for attr in var.ncattrs():
+                if attr!='_FillValue':
+                    value=var.getncattr(attr)
+                    if attr=='source_integer_ticks_variable':value=variable_names.get(value,value)
+                    column.setncattr(attr,value)
+            if original!=name:column.sde_original_name=original
+
+
+def export_netcdf(source,target):
+    import shutil
+    if Path(target).suffix.lower() not in ('.nc','.nc4','.cdf'):raise ValueError('NetCDF の保存先は .nc / .nc4 / .cdf にしてください。')
+    original_version=version(source)
+    descriptor,temporary=tempfile.mkstemp(prefix='.data-explorer-',suffix='.nc',dir=str(Path(target).parent));os.close(descriptor)
+    try:
+        if str(source).lower().endswith('.npz'):
+            from npz_source import NPZDataset
+            with NPZDataset(source) as data:write_dataset_netcdf(data,temporary)
+        elif str(source).lower().endswith(('.nc','.nc4','.cdf')):
+            shutil.copyfile(source,temporary)
+        else:raise ValueError('表データは「名前を付けて保存」で NetCDF を選択してください。')
+        if version(source)!=original_version:raise ValueError('保存中に元ファイルが変更されました。')
+        os.replace(temporary,target)
+        return {'path':target}
+    finally:
+        if os.path.exists(temporary):os.unlink(temporary)

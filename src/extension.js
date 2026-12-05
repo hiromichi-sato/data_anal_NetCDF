@@ -6,7 +6,7 @@ const {randomBytes} = require('node:crypto');
 function activate(context) {
  context.subscriptions.push(vscode.commands.registerCommand('netcdf.open', async uri => {
   if (!vscode.workspace.isTrusted) return;
-  if (!uri) { const files=await vscode.window.showOpenDialog({filters:{'Scientific data':['nc','nc4','cdf','csv','xlsx']}}); if(!files) return; uri=files[0]; }
+  if (!uri) { const files=await vscode.window.showOpenDialog({filters:{'Scientific data':['nc','nc4','cdf','csv','xlsx','parquet','npz']}}); if(!files) return; uri=files[0]; }
   if(uri.scheme!=='file') return vscode.window.showErrorMessage('Remote またはローカルのファイルを選択してください。');
   await vscode.commands.executeCommand('vscode.openWith', uri, 'netcdf.viewer');
  }));
@@ -28,10 +28,14 @@ function render(context, uri, panel) {
   panel.webview.onDidReceiveMessage(async m=>{
    try {
     if(m.type==='ready'){currentSheet=m.sheet||null;sessionEdits=m.edits||[];sessionCommands=m.commands||[];}
+    if(m.type==='exportNetCDF'){
+     const target=await vscode.window.showSaveDialog({defaultUri:vscode.Uri.file(uri.fsPath.replace(/\.[^.]+$/,'')+'-export.nc'),filters:{NetCDF:['nc']}});
+     if(target){const result=await run({action:'exportNetCDF',target:target.fsPath});if(!disposed)panel.webview.postMessage({type:'dataExported',...result});}return;
+    }
     if(m.type==='saveTable') {
-     if(!/\.(csv|xlsx)$/i.test(uri.fsPath))throw Error('手動編集は CSV・XLSX に対応しています。');
+     if(!/\.(csv|xlsx|parquet)$/i.test(uri.fsPath))throw Error('手動編集は CSV・XLSX・Parquet に対応しています。');
      const suffix=path.extname(uri.fsPath),defaultPath=uri.fsPath.slice(0,-suffix.length)+'-edited'+suffix;
-     const target=await vscode.window.showSaveDialog({defaultUri:vscode.Uri.file(defaultPath),filters:{'Data file':[suffix.slice(1)]}});
+     const target=await vscode.window.showSaveDialog({defaultUri:vscode.Uri.file(defaultPath),filters:{'元と同じ形式':[suffix.slice(1)],'NetCDF':['nc']}});
      if(!target){if(!disposed)panel.webview.postMessage({type:'editCancelled'});return;}
      const result=await run({action:'saveTable',target:target.fsPath,version:m.version,edits:m.edits,commands:m.commands});
      if(!disposed)panel.webview.postMessage({type:'tableSaved',...result});

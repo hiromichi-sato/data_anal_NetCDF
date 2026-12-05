@@ -38,15 +38,23 @@ def table(path,sheet,loader,variant=None):
     return data
 
 class Variable:
-    def __init__(self,variable,key):self.variable=variable;self.key=key
+    def __init__(self,variable,key,variables=None):self.variable=variable;self.key=key;self.variables=variables
     def __getattr__(self,name):return getattr(self.variable,name)
+    def _read(self,selection):
+        value=self.variable[selection]
+        if 'validity_variable' in self.variable.ncattrs():
+            validity=self.variables[self.variable.getncattr('validity_variable')][selection]
+            value=np.ma.array(np.ma.getdata(value),mask=np.asarray(validity)==0)
+        elif self.variable.dtype is str and '_FillValue' in self.variable.ncattrs():
+            value=np.ma.array(value,mask=np.asarray(value)==self.variable.getncattr('_FillValue'))
+        return value
     def __getitem__(self,selection):
         parts=selection if isinstance(selection,tuple) else (selection,)
-        if not all(isinstance(p,(slice,int,np.integer)) or p is Ellipsis for p in parts):return self.variable[selection]
+        if not all(isinstance(p,(slice,int,np.integer)) or p is Ellipsis for p in parts):return self._read(selection)
         key=('slice',self.key,tuple(('slice',p.start,p.stop,p.step) if isinstance(p,slice) else 'all' if p is Ellipsis else int(p) for p in parts))
         value=get(key)
         if value is not None:return value.copy()
-        value=self.variable[selection]
+        value=self._read(selection)
         if isinstance(value,np.ndarray) and value.dtype.kind!='O':put(key,value.copy(),value.nbytes+np.ma.getmaskarray(value).nbytes)
         return value
 
@@ -54,7 +62,7 @@ class Dataset:
     def __init__(self,data,path):
         self.data=data
         key=token(path)
-        self.variables={name:Variable(var,(key,name)) for name,var in data.variables.items()}
+        self.variables={name:Variable(var,(key,name),data.variables) for name,var in data.variables.items()}
     def __getattr__(self,name):return getattr(self.data,name)
     def __enter__(self):return self
     def __exit__(self,*args):return self.data.__exit__(*args)

@@ -1,8 +1,8 @@
 {
   "name": "netcdf-viewer",
   "displayName": "Scientific Data Explorer",
-  "description": "Explore NetCDF, CSV and Excel data with metadata, scientific plots, filtering and editable tables.",
-  "version": "0.8.0",
+  "description": "Explore NetCDF, NPZ, CSV, Excel and Parquet with scientific plots, editable tables and calculations.",
+  "version": "0.9.0",
   "publisher": "netcdf-tools",
   "engines": {
     "vscode": "^1.90.0"
@@ -31,7 +31,7 @@
       "explorer/context": [
         {
           "command": "netcdf.open",
-          "when": "resourceExtname =~ /\\.(nc|nc4|cdf|csv|xlsx)$/i",
+          "when": "resourceExtname =~ /\\.(nc|nc4|cdf|csv|xlsx|parquet|npz)$/i",
           "group": "navigation"
         }
       ]
@@ -80,6 +80,18 @@
           },
           {
             "filenamePattern": "*.XLSX"
+          },
+          {
+            "filenamePattern": "*.parquet"
+          },
+          {
+            "filenamePattern": "*.PARQUET"
+          },
+          {
+            "filenamePattern": "*.npz"
+          },
+          {
+            "filenamePattern": "*.NPZ"
           }
         ],
         "priority": "default"
@@ -88,8 +100,8 @@
   },
   "scripts": {
     "test": "python3 -m unittest discover -s test -v && node test/extension.test.cjs && node test/viewer.test.cjs && node test/plot-cache.test.cjs && node test/worker.test.cjs",
-    "package": "vsce package --allow-missing-repository --out scientific-data-explorer-0.8.0.vsix",
-    "test:browser": "node test/browser.test.cjs && node test/table-browser.test.cjs"
+    "package": "vsce package --allow-missing-repository --out scientific-data-explorer-0.9.0.vsix",
+    "test:browser": "node test/browser.test.cjs && node test/table-browser.test.cjs && node test/formats-browser.test.cjs"
   },
   "devDependencies": {
     "@vscode/vsce": "^3.6.0",
