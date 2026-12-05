@@ -2,7 +2,7 @@
   "name": "netcdf-viewer",
   "displayName": "NetCDF Viewer",
   "description": "Inspect NetCDF metadata and coordinate values and draw contour plots inside VS Code.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "netcdf-tools",
   "engines": {
     "vscode": "^1.90.0"
@@ -12,7 +12,8 @@
   ],
   "main": "./src/extension.js",
   "activationEvents": [
-    "onCommand:netcdf.open"
+    "onCommand:netcdf.open",
+    "onCustomEditor:netcdf.viewer"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -44,7 +45,34 @@
           "description": "Python interpreter with requirements.txt installed."
         }
       }
-    }
+    },
+    "customEditors": [
+      {
+        "viewType": "netcdf.viewer",
+        "displayName": "NetCDF Viewer",
+        "selector": [
+          {
+            "filenamePattern": "*.nc"
+          },
+          {
+            "filenamePattern": "*.nc4"
+          },
+          {
+            "filenamePattern": "*.cdf"
+          },
+          {
+            "filenamePattern": "*.NC"
+          },
+          {
+            "filenamePattern": "*.NC4"
+          },
+          {
+            "filenamePattern": "*.CDF"
+          }
+        ],
+        "priority": "default"
+      }
+    ]
   },
   "scripts": {
     "test": "python3 -m unittest discover -s test -v && node test/extension.test.cjs",

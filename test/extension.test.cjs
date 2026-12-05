@@ -12,9 +12,9 @@ with Dataset('${fixture}','w') as d:
  d.createDimension('x',4)
  d.createVariable('z','f4',('y','x'))[:] = np.arange(12).reshape(3,4)
 `]);
-let command, listener, next;
-const panel={webview:{html:'',onDidReceiveMessage(cb){listener=cb;},postMessage(m){next(m);}},onDidDispose(){}};
-const mock={workspace:{isTrusted:true,getConfiguration(){return {get(){return python;}};}},commands:{registerCommand(id,cb){command=cb;return {dispose(){}};}},window:{createWebviewPanel(){return panel;}},ViewColumn:{One:1}};
+let command, listener, next, provider, disposed;
+const panel={webview:{html:'',onDidReceiveMessage(cb){listener=cb;},postMessage(m){next(m);}},onDidDispose(cb){disposed=cb;}};
+const mock={workspace:{isTrusted:true,getConfiguration(){return {get(){return python;}};}},commands:{registerCommand(id,cb){command=cb;return {dispose(){}};},async executeCommand(id,uri,view){assert.equal(id,'vscode.openWith');assert.equal(view,'netcdf.viewer');const doc=provider.openCustomDocument(uri);provider.resolveCustomEditor(doc,panel);doc.dispose();}},window:{registerCustomEditorProvider(view,p){assert.equal(view,'netcdf.viewer');provider=p;return {dispose(){}};}},ViewColumn:{One:1}};
 const original=Module._load;
 Module._load=function(id,...args){return id==='vscode'?mock:original.call(this,id,...args);};
 require('../src/extension').activate({extensionPath:path.resolve(__dirname,'..'),subscriptions:[]});
@@ -33,5 +33,11 @@ Module._load=original;
  response=new Promise(resolve=>{next=resolve;});
  await listener({type:'plot',variable:'missing',indices:[]});result=await response;
  assert.equal(result.type,'error');
+ disposed();
+ const manifest=require('../package.json');
+ assert.equal(manifest.contributes.customEditors[0].priority,'default');
+ for(const ext of ['nc','nc4','cdf'])assert.ok(manifest.contributes.customEditors[0].selector.some(s=>s.filenamePattern==='*.'+ext));
+ provider.resolveCustomEditor(provider.openCustomDocument({scheme:'file',fsPath:fixture}),panel);
+ response=new Promise(resolve=>{next=resolve;});await listener({type:'ready'});result=await response;assert.equal(result.variables[0].name,'z');disposed();
  console.log('Extension/Python bridge: metadata, plot, error handling passed.');
 })().catch(e=>{console.error(e);process.exitCode=1;});

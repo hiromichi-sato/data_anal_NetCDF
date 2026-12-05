@@ -7,7 +7,17 @@ function activate(context) {
   if (!vscode.workspace.isTrusted) return;
   if (!uri) { const files=await vscode.window.showOpenDialog({filters:{NetCDF:['nc','nc4','cdf']}}); if(!files) return; uri=files[0]; }
   if(uri.scheme!=='file') return vscode.window.showErrorMessage('Remote またはローカルのファイルを選択してください。');
-  const panel=vscode.window.createWebviewPanel('netcdf',path.basename(uri.fsPath),vscode.ViewColumn.One,{enableScripts:true,localResourceRoots:[]});
+  await vscode.commands.executeCommand('vscode.openWith', uri, 'netcdf.viewer');
+ }));
+ context.subscriptions.push(vscode.window.registerCustomEditorProvider('netcdf.viewer', {
+  openCustomDocument(uri) { return { uri, dispose() {} }; },
+  resolveCustomEditor(document, panel) {
+   render(context, document.uri, panel);
+  }
+ }, { webviewOptions: { retainContextWhenHidden: true }, supportsMultipleEditorsPerDocument: false }));
+}
+function render(context, uri, panel) {
+  panel.webview.options = { enableScripts: true, localResourceRoots: [] };
   const children=new Set(); let disposed=false;
   panel.onDidDispose(()=>{disposed=true;for(const c of children)c.kill();});
   function run(request) {return new Promise((resolve,reject)=>{
@@ -20,7 +30,6 @@ function activate(context) {
    c.stdin.end(JSON.stringify({...request,path:uri.fsPath}));
   });}
   const nonce=randomBytes(24).toString('hex');
-  panel.webview.html=html(nonce);
   panel.webview.onDidReceiveMessage(async m=>{
    try {
     if(m.type!=='ready' && m.type!=='plot')return;
@@ -29,7 +38,7 @@ function activate(context) {
     if(!disposed)panel.webview.postMessage({type:m.type,...r});
    }catch(e){if(!disposed)panel.webview.postMessage({type:'error',error:e.message});}
   });
- }));
+  panel.webview.html=html(nonce);
 }
 function html(n) {return `<!doctype html><html lang="ja"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'nonce-${n}'; script-src 'nonce-${n}';"><style nonce="${n}">body{font-family:var(--vscode-font-family);padding:20px}select,input,button{font:inherit;padding:6px;margin:4px}input{width:80px}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:500px;overflow:auto;background:var(--vscode-textCodeBlock-background);padding:12px}img{max-width:100%;background:white}#status{white-space:pre-wrap}</style></head><body><h1>NetCDF Viewer</h1><p id="status" role="status">読み込み中…</p><h2>簡易コンター図</h2><label>変数 <select id="variable"></select></label><span id="indices"></span><button id="draw" disabled>描画</button><p>末尾2次元を表示。各軸最大256点に間引き。地図投影は行いません。</p><img id="plot" alt="コンター図" hidden><p id="sampling"></p><details open><summary>ヘッダー・座標値（ncdump -c 相当）</summary><p>ルートグループのみ。座標は各100件、属性は各2000文字まで。ncdump コマンドの出力そのものではありません。</p><pre id="dump"></pre></details><script nonce="${n}">
 const api=acquireVsCodeApi(), el=id=>document.getElementById(id);let vars=[];
