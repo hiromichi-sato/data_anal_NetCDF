@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from netCDF4 import Dataset
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'python'))
-from backend import inspect, plot
+from backend import inspect, plot, extract
 
 class BackendTests(unittest.TestCase):
     def setUp(self):
@@ -66,6 +66,68 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(plot(p,'salt',[1,2],{'axes':[2,3]})['shape'],[5,6])
         self.assertEqual(plot(p,'salt',[0,1],{'axes':[1,3]})['axes'],['depth','lon'])
         self.assertEqual(plot(p,'salt',[0,2,3],{'mode':'line','axes':[1]})['shape'],[4])
+    def test_coordinate_matched_profile(self):
+        r=plot(self.path,'temperature',[0,0],{'mode':'profile','axes':[1],
+               'fixedValues':{'time':{'value':1},'lon':{'value':3}}})
+        self.assertEqual(r['shape'],[12])
+        self.assertEqual(r['indices'],[1,3])
+        for value, tolerance in [(3.5,0),(3.5,0.6)]:
+            with self.assertRaises(ValueError):
+                plot(self.path,'temperature',[0,0],{'mode':'profile','axes':[1],
+                     'fixedValues':{'lon':{'value':value,'tolerance':tolerance}}})
+    def test_multiple_variable_extraction(self):
+        r=extract(self.path,['lat','lon','temperature'],[
+             {'variable':'lat','op':'eq','value':'2'},
+             {'variable':'lon','op':'range','value':'3','max':'4'}])
+        self.assertEqual(r['matched'],4)
+        self.assertEqual(r['columns'][-3:],['lat','lon','temperature'])
+        self.assertEqual([row[-3:-1] for row in r['rows']],[[2.0,3.0],[2.0,3.0],[2.0,4.0],[2.0,4.0]])
+        self.assertIn('temperature',r['csv'])
+    def test_observation_id_and_latitude(self):
+        p=str(Path(self.temp.name)/'obs.nc')
+        with Dataset(p,'w') as ds:
+            ds.createDimension('obs',4)
+            ds.createVariable('ID','i8',('obs',))[:]=[10,20,20,30]
+            ds.createVariable('latitude','f8',('obs',))[:]=[30,35.0001,36,40]
+            ds.createVariable('salt','f4',('obs',))[:]=[31,32,33,34]
+        r=extract(p,['ID','latitude','salt'],[
+            {'variable':'ID','value':'20'},
+            {'variable':'latitude','value':'35','tolerance':'0.001'}])
+        self.assertEqual(r['matched'],1)
+        self.assertEqual(r['rows'][0][-1],32)
+        self.assertEqual(extract(p,['salt'],[{'variable':'ID','value':'99'}])['rows'],[])
+    def test_extraction_limit_and_invalid(self):
+        p=str(Path(self.temp.name)/'many.nc')
+        with Dataset(p,'w') as ds:
+            ds.createDimension('obs',1200)
+            ds.createVariable('ID','i4',('obs',))[:]=np.arange(1200)
+        r=extract(p,['ID'],[])
+        self.assertTrue(r['truncated'])
+        self.assertEqual(r['matched'],1200)
+        self.assertEqual(len(r['rows']),1000)
+        for filters in [[{'variable':'ID','value':'nan'}],[{'variable':'ID','value':2,'tolerance':-1}],[{'variable':'ID','op':'range','value':3,'max':1}]]:
+            with self.assertRaises(ValueError):
+                extract(p,['ID'],filters)
+    def test_filter_large_grid_before_loading(self):
+        p=str(Path(self.temp.name)/'grid.nc')
+        with Dataset(p,'w') as ds:
+            ds.createDimension('lat',800)
+            ds.createDimension('lon',800)
+            ds.createVariable('lat','i4',('lat',))[:]=np.arange(800)
+            ds.createVariable('value','f4',('lat','lon'))[:] = 5
+        r=extract(p,['lat','value'],[{'variable':'lat','value':'10'}])
+        self.assertEqual(r['matched'],800)
+        self.assertEqual(r['rows'][0][0],10)
+        with self.assertRaises(ValueError):
+            extract(p,['value'],[])
+    def test_preserve_large_integer_id(self):
+        p=str(Path(self.temp.name)/'ids.nc')
+        with Dataset(p,'w') as ds:
+            ds.createDimension('obs',2)
+            ds.createVariable('ID','i8',('obs',))[:]=[9007199254740993,9007199254740994]
+        r=extract(p,['ID'],[{'variable':'ID','value':'9007199254740993'}])
+        self.assertEqual(r['matched'],1)
+        self.assertEqual(r['rows'][0][-1],'9007199254740993')
     def test_invalid_slice(self):
         with self.assertRaises(ValueError):
             plot(self.path, 'temperature', [2])

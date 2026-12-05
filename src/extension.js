@@ -18,7 +18,7 @@ function activate(context) {
 }
 function render(context, uri, panel) {
   panel.webview.options = { enableScripts: true, localResourceRoots: [] };
-  const children=new Set(); let disposed=false;
+  const children=new Set(); let disposed=false; let extraction=null;
   panel.onDidDispose(()=>{disposed=true;for(const c of children)c.kill();});
   function run(request) {return new Promise((resolve,reject)=>{
    const c=spawn(vscode.workspace.getConfiguration('netcdf').get('pythonPath','python3'),[path.join(context.extensionPath,'python/backend.py')],{env:{...process.env,MPLBACKEND:'Agg',MPLCONFIGDIR:process.env.TMPDIR || '/tmp'}});
@@ -32,9 +32,17 @@ function render(context, uri, panel) {
   const nonce=randomBytes(24).toString('hex');
   panel.webview.onDidReceiveMessage(async m=>{
    try {
-    if(m.type!=='ready' && m.type!=='plot')return;
+    if(m.type==='saveCsv') {
+     if(!extraction)throw Error('先に抽出してください。');
+     const target=await vscode.window.showSaveDialog({defaultUri:vscode.Uri.file(uri.fsPath+'.csv'),filters:{CSV:['csv']}});
+     if(target) { await vscode.workspace.fs.writeFile(target,Buffer.from(extraction,'utf8')); if(!disposed)panel.webview.postMessage({type:'saved'}); }
+     return;
+    }
+    if(!['ready','plot','extract'].includes(m.type))return;
     if(m.type==='plot' && (typeof m.variable!=='string'||!Array.isArray(m.indices)||!m.indices.every(Number.isInteger)))throw Error('不正な入力');
-    const r=await run(m.type==='ready'?{action:'inspect'}:{action:'plot',variable:m.variable,indices:m.indices,options:m.options});
+    if(m.type==='extract')extraction=null;
+    const r=await run(m.type==='ready'?{action:'inspect'}:m.type==='extract'?{action:'extract',variables:m.variables,filters:m.filters}:{action:'plot',variable:m.variable,indices:m.indices,options:m.options});
+    if(m.type==='extract')extraction=r.csv;
     if(!disposed)panel.webview.postMessage({type:m.type,...r});
    }catch(e){if(!disposed)panel.webview.postMessage({type:'error',error:e.message});}
   });

@@ -12,9 +12,9 @@ with Dataset('${fixture}','w') as d:
  d.createDimension('x',4)
  d.createVariable('z','f4',('y','x'))[:] = np.arange(12).reshape(3,4)
 `]);
-let command, listener, next, provider, disposed;
+let command, listener, next, provider, disposed, savedCsv;
 const panel={webview:{html:'',onDidReceiveMessage(cb){listener=cb;},postMessage(m){next(m);}},onDidDispose(cb){disposed=cb;}};
-const mock={workspace:{isTrusted:true,getConfiguration(){return {get(){return python;}};}},commands:{registerCommand(id,cb){command=cb;return {dispose(){}};},async executeCommand(id,uri,view){assert.equal(id,'vscode.openWith');assert.equal(view,'netcdf.viewer');const doc=provider.openCustomDocument(uri);provider.resolveCustomEditor(doc,panel);doc.dispose();}},window:{registerCustomEditorProvider(view,p){assert.equal(view,'netcdf.viewer');provider=p;return {dispose(){}};}},ViewColumn:{One:1}};
+const mock={Uri:{file:p=>({fsPath:p})},workspace:{fs:{async writeFile(uri,data){savedCsv=data.toString();}},isTrusted:true,getConfiguration(){return {get(){return python;}};}},commands:{registerCommand(id,cb){command=cb;return {dispose(){}};},async executeCommand(id,uri,view){assert.equal(id,'vscode.openWith');assert.equal(view,'netcdf.viewer');const doc=provider.openCustomDocument(uri);provider.resolveCustomEditor(doc,panel);doc.dispose();}},window:{async showSaveDialog(){return {fsPath:'/tmp/test-export.csv'};},registerCustomEditorProvider(view,p){assert.equal(view,'netcdf.viewer');provider=p;return {dispose(){}};}},ViewColumn:{One:1}};
 const original=Module._load;
 Module._load=function(id,...args){return id==='vscode'?mock:original.call(this,id,...args);};
 require('../src/extension').activate({extensionPath:path.resolve(__dirname,'..'),subscriptions:[]});
@@ -46,6 +46,10 @@ const watchdog=setTimeout(()=>{console.error('Bridge test timed out');process.ex
  response=new Promise(resolve=>{next=resolve;});
  await listener({type:'plot',variable:'z',indices:[],options:{interval:2,cmap:'plasma',vmin:0,vmax:12}});
  result=await response;assert.deepEqual(result.levels,[0,2,4,6,8,10,12]);
+ response=new Promise(resolve=>{next=resolve;});
+ await listener({type:'extract',variables:['z'],filters:[{variable:'z',op:'range',value:'2',max:'4'}]});
+ result=await response;assert.equal(result.type,'extract');assert.equal(result.matched,3);
+ response=new Promise(resolve=>{next=resolve;});await listener({type:'saveCsv'});result=await response;assert.equal(result.type,'saved');assert.ok(savedCsv.includes('z'));
  disposed();clearTimeout(watchdog);
  console.log('Extension/Python bridge: metadata, plot, error handling passed.');
 })().catch(e=>{clearTimeout(watchdog);console.error(e);process.exitCode=1;});

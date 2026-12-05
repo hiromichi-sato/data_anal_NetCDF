@@ -6,7 +6,7 @@ const dom=new JSDOM(fs.readFileSync('src/viewer.html','utf8'),{runScripts:'dange
 const w=dom.window,el=id=>w.document.getElementById(id);
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'ready',dump:'test',groups:[],coordinates:{depth:{values:[0,10,20],units:'m'}},variables:[{name:'temperature',dimensions:['time','depth','lat','lon'],shape:[2,3,4,5]},{name:'series',dimensions:['time'],shape:[2]}]}}));
 assert.equal(el('x').value,'3');assert.equal(el('y').value,'2');
-assert.equal(el('indices').querySelectorAll('input').length,2);
+assert.equal(el('indices').querySelectorAll('input[data-axis]').length,2);
 assert.ok(el('indices').textContent.includes('0 m'));
 el('interval').value='2';el('cmap').value='plasma';
 el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
@@ -14,11 +14,25 @@ assert.deepEqual(Array.from(messages.at(-1).options.axes),[2,3]);assert.equal(me
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));
 el('mode').value='line';el('mode').dispatchEvent(new w.Event('change'));
 el('x').value='1';el('x').dispatchEvent(new w.Event('change'));
-assert.equal(el('indices').querySelectorAll('input').length,3);
+assert.equal(el('indices').querySelectorAll('input[data-axis]').length,3);
 assert.equal(el('horizontal').hidden,true);
 el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
 assert.equal(messages.at(-1).options.mode,'line');assert.deepEqual(Array.from(messages.at(-1).options.axes),[1]);
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));
 el('variable').value='series';el('variable').dispatchEvent(new w.Event('change'));
 assert.equal(el('mode').value,'line');assert.equal(el('indices').children.length,0);
+// Select latitude/longitude by coordinate value for a vertical profile.
+w.dispatchEvent(new w.MessageEvent('message',{data:{type:'ready',dump:'',groups:[],coordinates:{lat:{values:[30,35],units:'degrees_north'},lon:{values:[140,145],units:'degrees_east'}},variables:[{name:'salt',dimensions:['depth','lat','lon'],shape:[3,2,2]}]}}));
+el('variable').value='salt';el('variable').dispatchEvent(new w.Event('change'));
+el('mode').value='profile';el('mode').dispatchEvent(new w.Event('change'));el('x').value='0';el('x').dispatchEvent(new w.Event('change'));
+for(const row of el('indices').children){const select=row.querySelector('select');select.value='value';select.dispatchEvent(new w.Event('change'));const input=row.querySelector('[data-coordinate]');input.value=input.dataset.coordinate==='lat'?'35':'145';}
+el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
+assert.equal(messages.at(-1).options.fixedValues.lat.value,'35');assert.equal(messages.at(-1).options.fixedValues.lon.value,'145');assert.equal(messages.at(-1).options.mode,'profile');
+w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));
+el('extractVariables').options[0].selected=true;el('addFilter').click();
+const filter=el('filters').firstElementChild;filter.querySelector('input').value='35';
+el('extractForm').dispatchEvent(new w.Event('submit',{cancelable:true}));
+assert.equal(messages.at(-1).type,'extract');assert.equal(messages.at(-1).filters[0].value,'35');
+w.dispatchEvent(new w.MessageEvent('message',{data:{type:'extract',columns:['ID','salt'],rows:[[20,34.5]],matched:1,truncated:false}}));
+assert.ok(el('results').textContent.includes('34.5'));assert.equal(el('saveCsv').disabled,false);el('saveCsv').click();assert.equal(messages.at(-1).type,'saveCsv');
 dom.window.close();console.log('Viewer UI: 4D depth selection, contour settings, line mode and 1D variables passed.');
