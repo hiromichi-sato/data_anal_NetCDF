@@ -246,7 +246,19 @@ def geographic_plot(path, name, indices, options):
         finally:plt.close(fig)
 
 
+def validate_alpha(options):
+    alpha=options.get('alpha',1.0)
+    if type(alpha) not in (int,float) or not np.isfinite(alpha) or not 0<=alpha<=1:
+        raise ValueError('alpha（不透明度）は0〜1の有限数にしてください。')
+    return alpha
+
+
 def write_plot(fig, ax, out, options):
+    alpha=validate_alpha(options)
+    # Preserve the CI band's relative opacity; leave axes, text and grid readable.
+    for artist in [*ax.lines,*ax.collections,*ax.patches]:
+        base=artist.get_alpha()
+        artist.set_alpha(alpha*(1.0 if base is None else base))
     size=options.get('figureSize',[8,5]);dpi=options.get('dpi',120)
     if not isinstance(size,list) or len(size)!=2 or any(type(x) not in (int,float) or not np.isfinite(x) or not 2<=x<=16 for x in size):raise ValueError('figureSize は2〜16インチの2要素配列にしてください。')
     if type(dpi) not in (int,float) or not np.isfinite(dpi) or not 72<=dpi<=200:raise ValueError('dpi は72〜200にしてください。')
@@ -301,6 +313,7 @@ def plot(path, name, indices, options=None):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     options = options or {}
+    validate_alpha(options)
     if options.get('mode') == 'histogram':
         return histogram_plot(path,name,options)
     if options.get('mode', 'horizontal') == 'horizontal' and options.get('geoCoordinates'):

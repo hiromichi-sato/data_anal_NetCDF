@@ -235,6 +235,30 @@ class BackendTests(unittest.TestCase):
         self.assertAlmostEqual(float(np.dot(r['histogram']['counts'],np.diff(r['histogram']['edges']))),1)
         with self.assertRaises(ValueError):plot(self.path,'lat',[],{'mode':'histogram','histBins':0})
         with self.assertRaises(ValueError):plot(self.path,'lat',[],{'mode':'histogram','histMin':99,'histMax':100})
+    def test_alpha_all_plot_types(self):
+        from unittest.mock import patch
+        import backend
+        original=backend.write_plot
+        seen=[]
+        def capture(fig,ax,out,options):
+            original(fig,ax,out,options)
+            seen.append([a.get_alpha() for a in [*ax.lines,*ax.collections,*ax.patches]])
+        cases=[('temperature',[0],{}),('temperature',[0],{'render':'pcolormesh'}),
+               ('temperature',[0],{'geoCoordinates':{'latitude':'lat','longitude':'lon'}}),
+               ('lat',[],{'mode':'line'}),('lat',[],{'mode':'profile'}),('lat',[],{'mode':'histogram'})]
+        with patch('backend.write_plot',side_effect=capture):
+            for name,indices,options in cases:
+                result=plot(self.path,name,indices,{**options,'alpha':.35})
+                self.assertTrue(result['image'])
+                self.assertTrue(seen[-1])
+                self.assertTrue(all(abs(a-.35)<1e-10 for a in seen[-1]))
+            plot(self.path,'lat',[],{'mode':'line','group':'width','binWidth':2,'showCI':True,'errorBars':'sem','alpha':.5})
+            self.assertTrue(any(abs(a-.1)<1e-10 for a in seen[-1]))
+        for invalid in [-.1,1.1,float('nan'),float('inf'),True,'0.5',None]:
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                plot(self.path,'lat',[],{'mode':'line','alpha':invalid})
+        for valid in [0,1]:
+            self.assertTrue(plot(self.path,'lat',[],{'mode':'histogram','alpha':valid})['image'])
     def test_invalid_slice(self):
         with self.assertRaises(ValueError):
             plot(self.path, 'temperature', [2])

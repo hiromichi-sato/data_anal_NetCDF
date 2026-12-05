@@ -2,7 +2,7 @@
 
 NetCDF・CSV・Excel を VS Code 内で確認・可視化する拡張機能です。以前の名称は NetCDF Viewer。表示名を変更していますが、拡張機能 ID と `netcdf.pythonPath` は互換性のため維持しているので、既存環境を更新できます。
 
-[インストール用 VSIX（0.6.0）](./scientific-data-explorer-0.6.0.vsix)
+[インストール用 VSIX（0.6.1）](./scientific-data-explorer-0.6.1.vsix)
 
 ![概要画面](docs/ui-overview.png)
 
@@ -98,7 +98,7 @@ converted = col("温度 C") + 273.15
 }
 ```
 
-対応項目: mode, axes, meanAxes, indices, slice, xColumn, fixedValues, geoCoordinates, render, cmap, vmin, vmax, interval, contourLines, lineColor, lineWidth, polar, angleUnit, group, binWidth, binOrigin, showCI, errorBars, histBins, histMin, histMax, histDensity, title, xLabel, yLabel, figureSize, dpi, xlim, ylim, grid。axes / meanAxes は次元名または0始まりの番号。slice は固定次元名→インデックス。変数は画面で選びます。Matplotlib に近い figsize / xlabel / ylabel / linewidth / color / bins / density も別名として使えます。
+対応項目: alpha, mode, axes, meanAxes, indices, slice, xColumn, fixedValues, geoCoordinates, render, cmap, vmin, vmax, interval, contourLines, lineColor, lineWidth, polar, angleUnit, group, binWidth, binOrigin, showCI, errorBars, histBins, histMin, histMax, histDensity, title, xLabel, yLabel, figureSize, dpi, xlim, ylim, grid。axes / meanAxes は次元名または0始まりの番号。slice は固定次元名→インデックス。変数は画面で選びます。Matplotlib に近い figsize / xlabel / ylabel / linewidth / color / bins / density も別名として使えます。
 
 JSON の読み込み・保存、実行時の設定確認ができます。初期設定へ戻す操作も用意しています。形式や未対応の項目は実行前にエラー表示します。
 
@@ -128,3 +128,9 @@ F5で Extension Development Host を起動できます。`test:browser` はLinux
 [設計方針と参考実装](docs/DESIGN.md)。参考実装のすべての形式・機能を実装しているという意味ではありません。
 
 [小さなサンプル CSV](examples/ocean-observations.csv) を開くと、時系列の月平均・水平図・ヒストグラムや `speed = np.sqrt(u**2 + v**2)` を試せます。
+
+### 色の透明度（alpha）
+
+「配色・線・表示範囲」の **不透明度（alpha）** に0〜1を指定できます（既定1）。0は透明、1は不透明です。コンター・pcolormesh・点・折れ線・プロファイル・エラーバー・ヒストグラムに適用し、軸・文字・グリッドは変更しません。95% CIの帯は `0.2 × alpha` とし、線との見分けやすさを保ちます。
+
+JSONでも `{"preset":"auto","alpha":0.5}` のように指定できます。JSON の値は画面の値より優先します。

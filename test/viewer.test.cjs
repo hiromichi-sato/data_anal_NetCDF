@@ -8,9 +8,9 @@ w.dispatchEvent(new w.MessageEvent('message',{data:{type:'ready',dump:'test',gro
 assert.equal(el('x').value,'3');assert.equal(el('y').value,'2');
 assert.equal(el('indices').querySelectorAll('input[data-axis]').length,2);
 assert.ok(el('indices').textContent.includes('0 m'));
-el('interval').value='2';el('cmap').value='plasma';
+el('alpha').value='0.4';el('interval').value='2';el('cmap').value='plasma';
 el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
-assert.deepEqual(Array.from(messages.at(-1).options.axes),[2,3]);assert.equal(messages.at(-1).options.interval,2);
+assert.deepEqual(Array.from(messages.at(-1).options.axes),[2,3]);assert.equal(messages.at(-1).options.interval,2);assert.equal(messages.at(-1).options.alpha,0.4);
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));
 el('mode').value='line';el('mode').dispatchEvent(new w.Event('change'));
 el('x').value='1';el('x').dispatchEvent(new w.Event('change'));
@@ -48,8 +48,8 @@ el('geo').checked=true;el('geo').dispatchEvent(new w.Event('change'));el('mode')
 el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
 assert.deepEqual(Array.from(messages.at(-1).options.axes),[1]);assert.equal(messages.at(-1).options.geoCoordinates.latitude,'latitude');assert.equal(messages.at(-1).options.geoCoordinates.longitude,'longitude');assert.equal(messages.at(-1).options.group,'none');assert.equal(messages.at(-1).options.polar,false);
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));
-el('graphJSON').value='{"preset":"auto","mode":"line","axes":["time"],"meanAxes":["obs"],"group":"month","figsize":[7,4]}';
+el('graphJSON').value='{"preset":"auto","mode":"line","axes":["time"],"meanAxes":["obs"],"group":"month","figsize":[7,4],"alpha":0.25}';
 el('form').dispatchEvent(new w.Event('submit',{cancelable:true}));
-assert.deepEqual(Array.from(messages.at(-1).options.axes),[0]);assert.deepEqual(Array.from(messages.at(-1).options.meanAxes),[1]);assert.equal(messages.at(-1).indices.length,0);assert.deepEqual(Array.from(messages.at(-1).options.figureSize),[7,4]);
+assert.deepEqual(Array.from(messages.at(-1).options.axes),[0]);assert.deepEqual(Array.from(messages.at(-1).options.meanAxes),[1]);assert.equal(messages.at(-1).indices.length,0);assert.deepEqual(Array.from(messages.at(-1).options.figureSize),[7,4]);assert.equal(messages.at(-1).options.alpha,0.25);
 w.dispatchEvent(new w.MessageEvent('message',{data:{type:'error',error:'test'}}));el('resetPlot').click();assert.equal(JSON.parse(el('graphJSON').value).preset,'auto');
 dom.window.close();console.log('Viewer UI: 4D depth selection, contour settings, line mode and 1D variables passed.');
